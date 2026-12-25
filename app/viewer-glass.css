@@ -1,0 +1,325 @@
+/* Viewer chrome only. Keep the canvas, readings and modal surfaces independent. */
+.studio {
+  --glass-base: rgb(249 251 250 / 62%);
+  --glass-lip: rgb(255 255 255 / 89%);
+  --glass-glint: rgb(255 255 255 / 50%);
+  --glass-shade: rgb(40 53 54 / 9%);
+  --glass-edge: rgb(29 42 40 / 10%);
+  --glass-well: rgb(36 51 50 / 6%);
+  --glass-selected: rgb(255 255 255 / 90%);
+  --glass-shadow: 0 8px 22px -7px var(--glass-shade), 0 2px 5px var(--glass-shade);
+}
+[data-theme='dark'] .studio {
+  --glass-base: rgb(29 32 33 / 74%);
+  --glass-lip: rgb(255 255 255 / 23%);
+  --glass-glint: rgb(238 251 255 / 9%);
+  --glass-shade: rgb(0 0 0 / 28%);
+  --glass-edge: rgb(255 255 255 / 10%);
+  --glass-well: rgb(0 0 0 / 22%);
+  --glass-selected: rgb(255 255 255 / 16%);
+}
+
+.studio :is(.app-header, .separation, .layer-launcher, .tools, .lab-tools) {
+  background: var(--surface);
+  border: 1px solid var(--glass-edge);
+  border-radius: 20px;
+  box-shadow:
+    inset 0 1px 0 var(--glass-lip),
+    inset 0 -1px 0 var(--glass-glint),
+    var(--glass-shadow);
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .studio :is(.app-header, .separation, .layer-launcher, .tools, .lab-tools) {
+    background:
+      linear-gradient(155deg, var(--glass-glint), transparent 32%, transparent 74%, var(--glass-glint)),
+      var(--glass-base);
+    -webkit-backdrop-filter: blur(24px) saturate(145%);
+    backdrop-filter: blur(24px) saturate(145%);
+  }
+  .studio :is(.separation, .lab-tools) {
+    background-color: color-mix(in srgb, var(--glass-base), var(--ink) 4%);
+    border-radius: 14px;
+  }
+}
+
+.studio .app-header {
+  inset: calc(9px + var(--sat)) calc(var(--gap) + var(--sar)) auto calc(var(--gap) + var(--sal));
+  height: calc(var(--head) - 10px);
+  padding-inline: 16px 10px;
+  box-shadow: inset 0 1px 0 var(--glass-lip), 0 2px 8px -2px var(--glass-shade);
+}
+.model-row .body-picker {
+  border-radius: 16px;
+  background: var(--glass-well);
+  box-shadow: inset 0 1px 2px var(--line), 0 1px var(--glass-glint);
+}
+.mode-tabs {
+  padding: 3px;
+}
+.studio :is(.mode-tabs, .body-picker, .top-actions, .tools) button {
+  border-radius: 13px;
+}
+.studio :is(.separation, .lab-tools) button,
+.studio .layout-choice {
+  border-radius: 10px;
+}
+.studio .mode-tabs button,
+.studio .layout-choice,
+.studio .top-actions button,
+.studio .spacing output {
+  color: var(--body);
+}
+.studio .open-search {
+  background: var(--glass-well);
+  border-color: transparent;
+  box-shadow: inset 0 1px 2px var(--line), 0 1px var(--glass-glint);
+}
+.studio :is(.mode-tabs, .body-picker) button[aria-pressed='true'],
+.studio .layout-choice[aria-pressed='true'] {
+  color: var(--ink);
+  background: var(--glass-selected);
+  box-shadow:
+    inset 0 1px 0 var(--glass-lip),
+    0 0 0 1px var(--glass-edge),
+    0 2px 5px var(--glass-shade);
+}
+.studio :is(.mode-tabs, .body-picker, .separation) button[aria-pressed='true'] svg {
+  color: var(--accent);
+}
+/* Segmented choices share one well and one raised pill. */
+.section-choice {
+  border-radius: 12px;
+  background: var(--glass-well);
+  box-shadow: inset 0 1px 2px var(--line), 0 1px var(--glass-glint);
+}
+.section-choice button[aria-pressed='true'] {
+  color: var(--ink);
+  background: var(--glass-selected);
+  box-shadow: inset 0 1px 0 var(--glass-lip), 0 0 0 1px var(--glass-edge), 0 2px 5px var(--glass-shade);
+}
+/* Hairline track for the viewer sliders. */
+@media (forced-colors: none) {
+  .spacing input,
+  :is(.opacity-control, .thorax-peel) input {
+    appearance: none;
+    -webkit-appearance: none;
+    background: transparent;
+    --thumb-shadow: 0 0 0 2px var(--surface), 0 1px 3px #0004;
+  }
+  .spacing input {
+    --track: linear-gradient(to right, color-mix(in srgb, var(--ink) 78%, transparent) var(--spread), var(--line-strong) var(--spread));
+  }
+  :is(.opacity-control, .thorax-peel) input {
+    --track: var(--line-strong);
+  }
+  .spacing input::-webkit-slider-runnable-track,
+  :is(.opacity-control, .thorax-peel) input::-webkit-slider-runnable-track {
+    height: 2px;
+    background: var(--track);
+    border-radius: 2px;
+  }
+  .spacing input::-webkit-slider-thumb,
+  :is(.opacity-control, .thorax-peel) input::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    margin-top: -5px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--ink);
+    box-shadow: var(--thumb-shadow);
+    transition: transform 0.12s ease;
+  }
+  .spacing input:hover::-webkit-slider-thumb,
+  .spacing input:active::-webkit-slider-thumb,
+  :is(.opacity-control, .thorax-peel) input:hover::-webkit-slider-thumb {
+    transform: scale(1.18);
+  }
+  .spacing input::-moz-range-track,
+  :is(.opacity-control, .thorax-peel) input::-moz-range-track {
+    height: 2px;
+    background: var(--track);
+    border-radius: 2px;
+  }
+  .spacing input::-moz-range-thumb,
+  :is(.opacity-control, .thorax-peel) input::-moz-range-thumb {
+    width: 12px;
+    height: 12px;
+    border: none;
+    border-radius: 50%;
+    background: var(--ink);
+    box-shadow: var(--thumb-shadow);
+  }
+  @media (pointer: coarse) {
+    .spacing input, :is(.opacity-control, .thorax-peel) input { min-height: 36px; }
+    .spacing input::-webkit-slider-runnable-track,
+    :is(.opacity-control, .thorax-peel) input::-webkit-slider-runnable-track { height: 3px; }
+    .spacing input::-moz-range-track,
+    :is(.opacity-control, .thorax-peel) input::-moz-range-track { height: 3px; }
+    .spacing input::-webkit-slider-thumb,
+    :is(.opacity-control, .thorax-peel) input::-webkit-slider-thumb {
+      margin-top: -7.5px;
+      width: 18px;
+      height: 18px;
+    }
+    .spacing input::-moz-range-thumb,
+    :is(.opacity-control, .thorax-peel) input::-moz-range-thumb {
+      width: 18px;
+      height: 18px;
+    }
+  }
+}
+@media (max-width: 1050px) {
+  .studio .app-header { inset-inline: 8px; padding-inline: 10px 6px; }
+  .mode-tabs button { padding-inline: 11px; }
+}
+@media (max-width: 700px) {
+  .studio .app-header {
+    inset: 6px 6px auto;
+    height: calc(var(--head) - 6px);
+    padding-inline: 7px 4px;
+  }
+  .mode-tabs button { padding-inline: 8px; }
+  .studio .open-search { background: transparent; box-shadow: none; }
+}
+@media (max-width: 380px) {
+  .mode-tabs button { padding-inline: 6px; }
+}
+@media (max-width: 350px) {
+  .mode-tabs button { padding-inline: 4px; }
+}
+@media (max-height: 550px) and (orientation: landscape) {
+  .studio .app-header { top: 3px; height: calc(var(--head) - 3px); }
+  .mode-tabs { padding: 2px; }
+}
+
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .studio :is(.app-header, .panel, .float, .compare-bar, .compare-badge, .view-select, .model-caption) {
+    background: var(--surface);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .studio :is(.mode-tabs, .body-picker, .separation) button[aria-pressed='true'] { outline: 1px solid currentColor; }
+}
+
+.stage-bottom:has(.tool-trigger[aria-expanded=true]) { z-index: 4; }
+.studio:has(.movement-menu .tool-trigger[aria-expanded=true]) .dissection-notice {
+  visibility: hidden;
+}
+.tool-menu { position: relative; }
+.tool-menu button, .top-actions button, .layout-choice {
+  -webkit-tap-highlight-color: transparent;
+}
+.tool-trigger:active, .tool-panel button:active, .layout-choice:active {
+  background-color: var(--glass-well);
+}
+.tool-trigger {
+  height: 38px;
+  min-width: 38px;
+  font-size: 12px;
+  color: var(--body);
+  gap: 6px;
+  border-radius: 13px;
+}
+.movement-menu .tool-trigger { width: 100%; }
+.movement-menu .tool-trigger svg:first-child { width: 16px; height: 16px; }
+.movement-menu .tool-trigger svg:last-child { width: 13px; height: 13px; }
+.studio .tool-trigger:is(:hover, [aria-expanded=true]),
+.studio .top-actions .open-search:hover { background: var(--glass-well); }
+.tool-panel {
+  position: absolute;
+  inset-inline-end: 0;
+  z-index: 8;
+  width: 204px;
+  padding: 4px;
+  max-height: calc(100dvh - 140px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: 12px;
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--glass-shadow);
+  background: var(--surface);
+  -webkit-backdrop-filter: blur(24px) saturate(145%);
+  backdrop-filter: blur(24px) saturate(145%);
+}
+.viewer-menu .tool-panel { top: calc(100% + 8px); }
+.movement-menu .tool-panel { bottom: calc(100% + 8px); }
+.studio .view-select, .studio .view-select .picker-trigger, .studio .view-select select {
+  color: var(--muted);
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.studio .tool-panel :is(button, a) {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: start;
+  padding: 7px 10px;
+  gap: 9px;
+  border-radius: 8px;
+  min-height: 34px;
+  font-size: 12.5px;
+  color: var(--body);
+  text-decoration: none;
+}
+.tool-panel :is(button, a):focus-visible { outline-offset: -2px; }
+.tool-panel hr { border: 0; border-top: 1px solid var(--line); margin: 4px 6px; }
+.tool-panel :is(button:not(:disabled), a):hover { background: var(--over); color: var(--ink); }
+.studio .tool-panel button[aria-pressed=true] { background: var(--glass-well); color: var(--ink); font-weight: 520; }
+.studio .tool-panel button[aria-pressed=true] svg:last-child { color: var(--accent); }
+.studio .tool-panel :is(button, a) svg { height: 16px; width: 16px; stroke-width: 1.65; color: inherit; flex-shrink: 0; }
+.tool-panel :is(button, a) svg + svg, .tool-panel kbd { margin-left: auto; }
+.tool-panel .menu-ext { width: 13px; height: 13px; opacity: 0.55; }
+.studio .top-actions { gap: 2px; }
+.studio .top-actions .open-search {
+  margin: 0;
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+}
+.studio .top-actions .open-search:not(.link-copy) {
+  min-width: 0;
+  width: 208px;
+  height: 36px;
+  padding: 0 8px 0 11px;
+  margin-inline-end: 4px;
+  gap: 8px;
+  font-size: 12.5px;
+  background: var(--glass-well);
+  box-shadow: inset 0 1px 2px var(--line), 0 1px var(--glass-glint);
+}
+.top-actions .open-search:not(.link-copy) > svg {
+  width: 16px;
+  height: 16px;
+}
+@media (max-width: 1050px) {
+  .studio .top-actions .open-search:not(.link-copy) { width: 164px; }
+}
+@media (max-width: 850px), (max-height: 550px) {
+  .studio .top-actions .open-search:not(.link-copy) {
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    margin: 0;
+    justify-content: center;
+    background: transparent;
+    box-shadow: none;
+  }
+  .top-actions .open-search:not(.link-copy) > svg {
+    width: 20px;
+    height: 20px;
+  }
+}
+.top-actions .open-search > svg, .viewer-menu .tool-trigger svg {
+  width: 20px;
+  height: 20px;
+  stroke-width: 1.8;
+}
+.viewer-menu .tool-trigger svg { stroke-width: 2.5; }
+@media (pointer: coarse) {
+  .studio .tool-panel :is(button, a) { min-height: 42px; }
+  .tool-panel kbd { display: none; }
+}
+@media (max-height: 480px) {
+  .tool-panel { max-height: calc(100dvh - 132px); }
+}

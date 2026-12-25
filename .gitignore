@@ -1,0 +1,23 @@
+/node_modules/
+/dist/
+/coverage/
+*.tsbuildinfo
+.DS_Store
+*.log
+*.pem
+.env*
+.vercel/
+.wrangler/
+
+# Private cross-agent workspace. Keep legacy note paths ignored if recreated.
+/.studio-local/
+AGENTS.md
+CLAUDE.md
+CLAUDE.local.md
+GEMINI.md
+/docs/gemini-review.md
+/docs/male-perfection-split-plan.md
+
+# Private development configuration
+/.claude/settings.local.json
+/.dev.vars*

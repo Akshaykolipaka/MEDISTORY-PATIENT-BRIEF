@@ -1,0 +1,56 @@
+# Cloudflare reads this file from the root of the deployed static site.
+
+# Dynamic React and Three.js styles require inline CSS; all scripts are local.
+/*
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'
+  Strict-Transport-Security: max-age=2592000
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Resource-Policy: same-origin
+
+# Prevent the edge from injecting scripts into the CSP-restricted HTML.
+/
+  Cache-Control: public, max-age=0, must-revalidate, no-transform
+
+/index.html
+  Cache-Control: public, max-age=0, must-revalidate, no-transform
+
+# The bundle carries a content hash in its name, so it can be cached forever.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Manifests and stable geometry URLs must be revalidated after a release.
+/models/*
+  Cache-Control: public, max-age=0, must-revalidate
+
+# Packed geometry has a content digest in its filename.
+/models/:chunk.:digest.bin.gz
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
+
+# Supplemental HD meshes and static histology/CT/plate assets can reuse CDN and browser caches.
+/models/hd/*
+  ! Cache-Control
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
+/models/san/*
+  ! Cache-Control
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+
+/ct/*
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+
+/sections/*
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+
+/plates/*
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+
+/favicon.svg
+  Cache-Control: public, max-age=604800
+
+/contribute/*
+  Cache-Control: public, max-age=0, must-revalidate, no-transform

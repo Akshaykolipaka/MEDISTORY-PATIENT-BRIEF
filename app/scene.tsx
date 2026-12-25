@@ -21,7 +21,7 @@ import { createChunkQueue, decodeModelResponse, loadModelChunk, neededChunks } f
 import { viewProgress } from './view-progress';
 import { PointerTap } from './pointer-tap';
 import { Navigation, fitDistance, partDrag, dissectionFocus, setPickRay, firstVisibleHit, projectPartLabel, HD_CAPACITY, type ComparisonPose, type Insets } from './scene-math';
-import { SYSTEMS, type Atlas, type Concept, type Part, type SceneState, type SystemId } from './anatomy';
+import { SYSTEMS, type Atlas, type ClinicalSeverity, type Concept, type Part, type SceneState, type SystemId } from './anatomy';
 import { displayName } from './discovery';
 import { resolveGroup } from './dissection';
 import { clipHeld, liveClip, movedByHandle, moveClip, subscribeClip } from './section-bridge';
@@ -110,6 +110,7 @@ interface Props {
   onLabelPositions?: (points: LabelPosition[]) => void;
   contextIds?: string[];
   previewIds?: string[];
+  conditionHighlights?: Readonly<Record<string, ClinicalSeverity>>;
   dark?: boolean;
   guidedStep?: string;
   practicing?: boolean;
@@ -244,6 +245,15 @@ const palette: Partial<Record<MaterialId, string>> = {
 };
 const neutral = new T.Color('#aba69d');
 const selectedColor = new T.Color('#009c8d');
+const severityLowColor = new T.Color('#2f9e66');
+const severityModerateColor = new T.Color('#d97706');
+const severityHighColor = new T.Color('#c9362b');
+function severityByte(level: ClinicalSeverity | undefined): number {
+  if (level === 'high') return 255;
+  if (level === 'moderate') return 170;
+  if (level === 'low') return 85;
+  return 0;
+}
 // Shared by every anatomy material. While a cut is open, the inside of a closed
 // surface is drawn flat, so the cut reads as a solid face instead of a shell.
 const cutFace = { value: 0 };
@@ -473,6 +483,9 @@ function makeMaterial(id: MaterialId, color: string, partState: T.DataTexture, s
       selectionState: { value: selectionState },
       stateWidth: { value: partState.image.width },
       selectedColor: { value: selectedColor },
+      severityLowColor: { value: severityLowColor },
+      severityModerateColor: { value: severityModerateColor },
+      severityHighColor: { value: severityHighColor },
       cutFace,
     });
     shader.vertexShader =
@@ -484,6 +497,7 @@ function makeMaterial(id: MaterialId, color: string, partState: T.DataTexture, s
       varying float partSelected;
       varying float partOpacity;
       varying float feedback;
+      varying float partSeverity;
       varying float partTone;
     ` + shader.vertexShader;
     shader.vertexShader = shader.vertexShader
@@ -494,10 +508,11 @@ function makeMaterial(id: MaterialId, color: string, partState: T.DataTexture, s
       vec2 stateUv=vec2((partIndex+0.5)/stateWidth,0.5);
       vec4 part=texture2D(partState,stateUv);
       transformed=transformed*part.w+part.xyz;
-      vec3 mark=texture2D(selectionState,stateUv).rgb;
+      vec4 mark=texture2D(selectionState,stateUv);
       feedback=mark.b;
       partSelected=mark.r;
       partOpacity=mark.g;
+      partSeverity=mark.a;
       partTone=fract(sin(partIndex*12.9898)*43758.5453);
     `,
       )
@@ -509,14 +524,20 @@ function makeMaterial(id: MaterialId, color: string, partState: T.DataTexture, s
     `,
       );
     shader.fragmentShader =
-      'varying float feedback; varying float partSelected; varying float partOpacity; varying float partTone; uniform vec3 selectedColor; uniform float cutFace;\n' +
+      'varying float feedback; varying float partSelected; varying float partOpacity; varying float partSeverity; varying float partTone; uniform vec3 selectedColor; uniform vec3 severityLowColor; uniform vec3 severityModerateColor; uniform vec3 severityHighColor; uniform float cutFace;\n' +
       shader.fragmentShader;
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <color_fragment>',
         `
       #include <color_fragment>
-      diffuseColor.rgb=mix(diffuseColor.rgb,selectedColor,partSelected);
+      vec3 sevColor=partSeverity>0.85 ? severityHighColor : (partSeverity>0.5 ? severityModerateColor : severityLowColor);
+      float hasSeverity=step(0.15,partSeverity);
+      #ifndef ATLAS_SKIN
+        diffuseColor.rgb=mix(diffuseColor.rgb,sevColor,hasSeverity*0.66);
+      #endif
+      float selBlend=hasSeverity>0.5 ? 0.44 : 1.0;
+      diffuseColor.rgb=mix(diffuseColor.rgb,selectedColor,partSelected*selBlend);
       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(0.16,0.88,0.69),feedback*0.58);
       #ifndef ATLAS_SKIN
         if(partOpacity<0.99){
@@ -528,7 +549,7 @@ function makeMaterial(id: MaterialId, color: string, partState: T.DataTexture, s
           diffuseColor.rgb=mix(diffuseColor.rgb,vec3(0.90,0.92,0.92),0.42);
         }
       #endif
-      diffuseColor.a=max(diffuseColor.a,partSelected*0.68);
+      diffuseColor.a=max(diffuseColor.a,max(partSelected*0.68,hasSeverity*0.52));
     `,
       )
       .replace(
@@ -548,7 +569,10 @@ function makeMaterial(id: MaterialId, color: string, partState: T.DataTexture, s
         '#include <emissivemap_fragment>',
         `
       #include <emissivemap_fragment>
-      totalEmissiveRadiance+=selectedColor*partSelected*0.17;
+      #ifndef ATLAS_SKIN
+        totalEmissiveRadiance+=sevColor*hasSeverity*0.13;
+      #endif
+      totalEmissiveRadiance+=selectedColor*partSelected*(hasSeverity>0.5 ? 0.14 : 0.17);
     `,
       )
       .replace(
@@ -612,7 +636,15 @@ export default function AnatomyScene(props: Props) {
   });
   useLayoutEffect(() => {
     redraw.current?.();
-  }, [props.state, props.framing, props.contextIds, props.previewIds, props.dark, props.labelIds]);
+  }, [
+    props.state,
+    props.framing,
+    props.contextIds,
+    props.previewIds,
+    props.conditionHighlights,
+    props.dark,
+    props.labelIds,
+  ]);
   useLayoutEffect(() => {
     const ref = props.compareBridge;
     if (!ref) return;
@@ -685,6 +717,9 @@ export default function AnatomyScene(props: Props) {
     const selectedData = new Uint8Array(width * 4);
     const partTexture = new T.DataTexture(data, width, 1, T.RGBAFormat, T.FloatType);
     const selectionTexture = new T.DataTexture(selectedData, width, 1);
+    selectionTexture.premultiplyAlpha = false;
+    selectionTexture.magFilter = T.NearestFilter;
+    selectionTexture.minFilter = T.NearestFilter;
     const materials = new Map<MaterialId, T.MeshStandardMaterial>([
       ...SYSTEMS.map(
         (system): [MaterialId, T.MeshStandardMaterial] => [
@@ -1003,6 +1038,7 @@ export default function AnatomyScene(props: Props) {
     let returnTime = 0;
     let isolateTime = 0;
     let lastPreviewKey = '';
+    let lastConditionsRef: Readonly<Record<string, ClinicalSeverity>> | undefined;
     const guideEnd = new T.Vector3();
     const delta = new T.Vector3();
     function baseStateEqual(a: SceneState, b: SceneState) {
@@ -1023,7 +1059,12 @@ export default function AnatomyScene(props: Props) {
         a.hideHints === b.hideHints
       );
     }
-    function updateParts(s: SceneState, fullRequired = false, previewSet: Set<string> = new Set()) {
+    function updateParts(
+      s: SceneState,
+      fullRequired = false,
+      previewSet: Set<string> = new Set(),
+      conditions?: Readonly<Record<string, ClinicalSeverity>>,
+    ) {
       const activeGrab = grab?.moved ? grab : undefined;
       if (!fullRequired && lastParts && baseStateEqual(lastParts, s)) {
         const skinChanged = lastParts.skinOpacity !== s.skinOpacity;
@@ -1107,6 +1148,7 @@ export default function AnatomyScene(props: Props) {
         selectedData[i * 4] = shown && isPicked ? 255 : 0;
         selectedData[i * 4 + 1] = ghosting && shown && !isPicked ? 26 : 255;
         selectedData[i * 4 + 2] = 0;
+        selectedData[i * 4 + 3] = shown && conditions ? severityByte(conditions[p.id]) : 0;
         if (shown) visibleIndices.push(i);
       });
       hasSolid = amount <= EXPLORE_END && visibleIndices.some((i) => !outerSkin[i]);
@@ -1863,9 +1905,13 @@ export default function AnatomyScene(props: Props) {
       const previewKey = previewIds && previewIds.length ? previewIds.join(',') : '';
       const previewChanged = previewKey !== lastPreviewKey;
       lastPreviewKey = previewKey;
+      const conditions = latest.current.conditionHighlights;
+      const conditionsChanged = conditions !== lastConditionsRef;
+      lastConditionsRef = conditions;
       const partsChanged =
         animating ||
         previewChanged ||
+        conditionsChanged ||
         lastParts?.visible !== s.visible ||
         selectedChanged ||
         lastParts?.only !== s.only ||
@@ -1888,7 +1934,12 @@ export default function AnatomyScene(props: Props) {
       inventoryChanged = membersChanged = false;
       const geometryChanged = partsChanged || wasMoving || (reframe && amount > 0) || fitAll || locating || dragDirty;
       if (geometryChanged) {
-        updateParts(s, wasMoving || animating || previewChanged || (reframe && amount > 0) || fitAll || locating, previewSet);
+        updateParts(
+          s,
+          wasMoving || animating || previewChanged || conditionsChanged || (reframe && amount > 0) || fitAll || locating,
+          previewSet,
+          conditions,
+        );
         contacts.sync(!s.hideHints && !s.clip && !s.isolate && !s.ghost);
         dragDirty = false;
       }

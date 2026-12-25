@@ -4,6 +4,7 @@ import {
   Calendar,
   ChevronDown,
   Crosshair,
+  Eye,
   EyeOff,
   Focus,
   Hand,
@@ -25,7 +26,6 @@ import { BrandMark } from './BrandMark';
 import { IconButton, SystemGlyph, ViewCube } from './controls';
 import { Picker } from './Picker';
 import {
-  SYSTEMS,
   defaultVisible,
   edition,
   explanation,
@@ -35,6 +35,7 @@ import {
   type Concept,
   type Part,
   type SceneState,
+  type Sex,
   type SystemId,
   type View,
 } from './anatomy';
@@ -45,25 +46,38 @@ import { initial, readLocal, writeLocal } from './studio';
 import { SYSTEM_SPREAD } from './explosion-layout';
 import {
   ATTENTION_LABELS,
+  CARDIOVASCULAR_SYSTEMS,
   DEFAULT_TIMELINE_END,
   DEFAULT_TIMELINE_START,
-  DEMO_PATIENT,
-  DEMO_REGION_NOTES,
+  DEMO_CLINICAL_FINDINGS,
   DEMO_TIMELINE_EVENTS,
   EVENT_KIND_LABELS,
+  SEVERITY_LABELS,
   formatClinicalDate,
+  getDemoPatient,
+  getDemoRegionNotes,
+  getOrderedSystems,
+  readSexFromSearch,
+  reconcileSelectionForSystems,
+  resolveConditionHighlights,
+  resolveFindingTarget,
   type ClinicalEvent,
+  type ClinicalFinding,
 } from './patient-brief-data';
 
 const briefAtlasCache = new Map<string, Atlas>();
 
 interface PatientBriefProps {
   onOpenAtlas: () => void;
+  body?: Sex;
+  onBodyChange?: (sex: Sex) => void;
 }
 
-export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
-  const patient = DEMO_PATIENT;
-  const sex = patient.sex;
+export function PatientBrief({ onOpenAtlas, body, onBodyChange }: PatientBriefProps) {
+  const [localSex, setLocalSex] = useState<Sex>(() => readSexFromSearch(location.search));
+  const sex: Sex = body ?? localSex;
+  const patient = getDemoPatient(sex);
+  const regionNotes = useMemo(() => getDemoRegionNotes(sex), [sex]);
 
   const [dark, setDark] = useState(() => readLocal('dark', false));
   const [reload, setReload] = useState(0);
@@ -71,6 +85,9 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
   const [selectedConcept, setSelectedConcept] = useState<Concept | null>(null);
   const [selectedPartId, setSelectedPartId] = useState<string | null>(null);
   const [showLayers, setShowLayers] = useState(false);
+  const [showConditions, setShowConditions] = useState(true);
+  const [disabledFindingIds, setDisabledFindingIds] = useState<string[]>([]);
+  const [activeFindingId, setActiveFindingId] = useState<string | null>(null);
   const [startDate, setStartDate] = useState(DEFAULT_TIMELINE_START);
   const [endDate, setEndDate] = useState(DEFAULT_TIMELINE_END);
   const [activeEventId, setActiveEventId] = useState<string | null>(null);
@@ -78,6 +95,14 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
   const counter = useRef(1);
   const cubeRef = useRef<HTMLDivElement | null>(null);
   const inspectorBodyRef = useRef<HTMLDivElement | null>(null);
+  const prevSexRef = useRef<Sex>(sex);
+
+  useEffect(() => {
+    if (body !== undefined) return;
+    const onPopState = () => setLocalSex(readSexFromSearch(location.search));
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [body]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
@@ -86,12 +111,51 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
     if (meta) meta.content = dark ? '#181c20' : '#f3f5f7';
   }, [dark]);
 
-  const { atlas, error, setError, progress } = useModel(
+  function resetSexDependentState(nextSex: Sex) {
+    setScene(initial(nextSex));
+    setSelectedConcept(null);
+    setSelectedPartId(null);
+    setActiveFindingId(null);
+    setDisabledFindingIds([]);
+    setActiveEventId(null);
+    setShowLayers(false);
+    setShowConditions(true);
+    setError('');
+    if (inspectorBodyRef.current) inspectorBodyRef.current.scrollTop = 0;
+  }
+
+  function handleSwitchPatient(nextSex: Sex) {
+    if (nextSex === sex) return;
+    resetSexDependentState(nextSex);
+    if (onBodyChange) {
+      onBodyChange(nextSex);
+    } else {
+      setLocalSex(nextSex);
+      const url = new URL(location.href);
+      url.searchParams.set('view', 'brief');
+      url.searchParams.set('body', nextSex);
+      history.pushState({ view: 'brief', body: nextSex }, '', url);
+    }
+  }
+
+  const { atlas: loadedAtlas, error, setError, progress } = useModel(
     briefAtlasCache,
     `brief-${sex}`,
     edition(sex).manifest,
     reload,
   );
+
+  // Guard so a previously loaded atlas never pairs with the opposite sex's scene or highlights.
+  const atlas = useMemo(() => {
+    if (!loadedAtlas) return null;
+    return (loadedAtlas.sex ?? 'male') === sex ? loadedAtlas : null;
+  }, [loadedAtlas, sex]);
+
+  useEffect(() => {
+    if (prevSexRef.current === sex) return;
+    prevSexRef.current = sex;
+    resetSexDependentState(sex);
+  }, [sex]);
 
   const partMap = useMemo(() => {
     const map = new Map<string, Part>();
@@ -101,16 +165,59 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
     return map;
   }, [atlas]);
 
-  const availableSystems = useMemo(() => {
-    if (!atlas) return [];
-    const counts = new Map<SystemId, number>();
-    for (const part of atlas.parts) {
-      counts.set(part.system, (counts.get(part.system) ?? 0) + 1);
+  const orderedSystems = useMemo(() => getOrderedSystems(atlas), [atlas]);
+  const coreSystems = useMemo(
+    () => orderedSystems.filter((sys) => !sys.isDatasetExtra),
+    [orderedSystems],
+  );
+  const extraSystems = useMemo(
+    () => orderedSystems.filter((sys) => sys.isDatasetExtra),
+    [orderedSystems],
+  );
+
+  const availableCardioSystems = useMemo(
+    () => orderedSystems.filter((sys) => CARDIOVASCULAR_SYSTEMS.includes(sys.id)).map((sys) => sys.id),
+    [orderedSystems],
+  );
+  const cardioAllOn =
+    availableCardioSystems.length > 0 &&
+    availableCardioSystems.every((id) => scene.visible.includes(id));
+  const cardioSomeOn = availableCardioSystems.some((id) => scene.visible.includes(id));
+
+  const activeSystemCount = useMemo(
+    () => orderedSystems.filter((sys) => scene.visible.includes(sys.id)).length,
+    [orderedSystems, scene.visible],
+  );
+
+  const systemStatusText = useMemo(() => {
+    if (!orderedSystems.length) return '';
+    if (activeSystemCount === 0) return 'All systems hidden';
+    if (activeSystemCount === orderedSystems.length) return 'All systems visible';
+    if (activeSystemCount === 1) {
+      const only = orderedSystems.find((sys) => scene.visible.includes(sys.id));
+      return only ? `${only.name} only` : '1 system visible';
     }
-    return SYSTEMS.filter((sys) => (counts.get(sys.id) ?? 0) > 0).map((sys) => ({
-      ...sys,
-      count: counts.get(sys.id) ?? 0,
-    }));
+    return `${activeSystemCount} of ${orderedSystems.length} visible`;
+  }, [orderedSystems, activeSystemCount, scene.visible]);
+
+  const activeFindings = useMemo(() => {
+    if (!showConditions) return [];
+    const disabled = new Set(disabledFindingIds);
+    return DEMO_CLINICAL_FINDINGS.filter((f) => !disabled.has(f.id));
+  }, [showConditions, disabledFindingIds]);
+
+  const conditionHighlights = useMemo(() => {
+    if (!atlas || !activeFindings.length) return undefined;
+    const resolved = resolveConditionHighlights(atlas, activeFindings);
+    return Object.keys(resolved).length ? resolved : undefined;
+  }, [atlas, activeFindings]);
+
+  const findingTargets = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof resolveFindingTarget>>();
+    for (const finding of DEMO_CLINICAL_FINDINGS) {
+      map.set(finding.id, resolveFindingTarget(atlas, finding));
+    }
+    return map;
   }, [atlas]);
 
   const filteredEvents = useMemo(() => {
@@ -137,15 +244,27 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
     return partMap.get(selectedConcept.elements[0]) ?? null;
   }, [selectedPart, selectedConcept, partMap]);
 
+  const selectedFindings = useMemo(() => {
+    if (!selectedConcept && !selectedPartId) return [];
+    const selectedSet = new Set(scene.selected);
+    if (selectedPartId) selectedSet.add(selectedPartId);
+    return DEMO_CLINICAL_FINDINGS.filter((finding) => {
+      const target = findingTargets.get(finding.id);
+      if (!target) return false;
+      if (selectedConcept && target.concept.id === selectedConcept.id) return true;
+      return target.ids.some((id) => selectedSet.has(id));
+    });
+  }, [selectedConcept, selectedPartId, scene.selected, findingTargets]);
+
   const demoRegionNote = useMemo(() => {
     if (!selectedConcept && !selectedPart) return null;
     return (
-      (selectedConcept ? DEMO_REGION_NOTES.find((note) => note.conceptId === selectedConcept.id) : null) ??
-      (selectedPart ? DEMO_REGION_NOTES.find((note) => note.conceptId === selectedPart.conceptId) : null) ??
-      (primaryPart ? DEMO_REGION_NOTES.find((note) => note.conceptId === primaryPart.conceptId) : null) ??
+      (selectedConcept ? regionNotes.find((note) => note.conceptId === selectedConcept.id) : null) ??
+      (selectedPart ? regionNotes.find((note) => note.conceptId === selectedPart.conceptId) : null) ??
+      (primaryPart ? regionNotes.find((note) => note.conceptId === primaryPart.conceptId) : null) ??
       null
     );
-  }, [selectedConcept, selectedPart, primaryPart]);
+  }, [regionNotes, selectedConcept, selectedPart, primaryPart]);
 
   useEffect(() => {
     if ((selectedConcept || selectedPartId) && inspectorBodyRef.current) {
@@ -188,6 +307,35 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
     setScene((s) => ({ ...s, view, angle, rotate: false, reset: s.reset + 1 }));
   }
 
+  function applyVisibleSystems(nextVisible: SystemId[]) {
+    const reconciled = reconcileSelectionForSystems(
+      atlas,
+      scene.selected,
+      selectedConcept,
+      selectedPartId,
+      scene.focus,
+      nextVisible,
+      scene.hidden,
+      scene.isolate,
+      !!scene.ghost,
+    );
+
+    setSelectedConcept(reconciled.selectedConcept);
+    setSelectedPartId(reconciled.selectedPartId);
+    if (!reconciled.selectedConcept) setActiveFindingId(null);
+
+    // Never touch scene.reset or scene.view here so camera position and zoom remain preserved.
+    setScene((s) => ({
+      ...s,
+      visible: nextVisible,
+      selected: reconciled.selectedIds,
+      focus: reconciled.focusIds,
+      isolate: reconciled.isolate,
+      ghost: reconciled.ghost,
+      rotate: false,
+    }));
+  }
+
   function handleSelectPart(partId: string) {
     if (!atlas) return;
     const part = partMap.get(partId) ?? atlas.parts.find((p) => p.id === partId);
@@ -202,12 +350,52 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
       : { id: part.conceptId, name: part.name, elements: ids };
     setSelectedPartId(part.id);
     setSelectedConcept(concept);
+    setActiveFindingId(null);
     setScene((s) => ({ ...s, selected: ids, rotate: false }));
+  }
+
+  function handleSelectFinding(finding: ClinicalFinding) {
+    if (!atlas) return;
+    const target = findingTargets.get(finding.id) ?? resolveFindingTarget(atlas, finding);
+    if (!target) return;
+
+    // Ensure only the finding's primary system is enabled if currently hidden,
+    // without unexpectedly enabling unrelated body-wide systems.
+    const nextVisible = scene.visible.includes(target.primarySystem)
+      ? scene.visible
+      : [...scene.visible, target.primarySystem];
+    const targetSet = new Set(target.ids);
+    const nextHidden = scene.hidden?.filter((id) => !targetSet.has(id));
+
+    setDisabledFindingIds((prev) => prev.filter((id) => id !== finding.id));
+    setActiveFindingId(finding.id);
+    setSelectedPartId(target.ids[0]);
+    setSelectedConcept(target.concept);
+    if (finding.eventId) setActiveEventId(finding.eventId);
+
+    setScene((s) => ({
+      ...s,
+      visible: nextVisible,
+      hidden: nextHidden && nextHidden.length ? nextHidden : undefined,
+      selected: target.ids,
+      focus: target.ids,
+      isolate: false,
+      ghost: false,
+      rotate: false,
+      reset: s.reset + 1,
+    }));
+  }
+
+  function toggleFindingVisibility(findingId: string) {
+    setDisabledFindingIds((prev) =>
+      prev.includes(findingId) ? prev.filter((id) => id !== findingId) : [...prev, findingId],
+    );
   }
 
   function clearSelection() {
     setSelectedPartId(null);
     setSelectedConcept(null);
+    setActiveFindingId(null);
     setScene((s) => ({
       ...s,
       selected: [],
@@ -223,7 +411,7 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
       ...s,
       isolate: !s.isolate,
       ghost: false,
-      focus: s.isolate ? selectedConcept.elements : undefined,
+      focus: s.isolate ? s.selected : undefined,
       rotate: false,
       reset: s.reset + 1,
     }));
@@ -235,10 +423,10 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
   }
 
   function focusSelected() {
-    if (!selectedConcept) return;
+    if (!selectedConcept || !scene.selected.length) return;
     setScene((s) => ({
       ...s,
-      focus: selectedConcept.elements,
+      focus: s.selected,
       rotate: false,
       reset: s.reset + 1,
     }));
@@ -246,9 +434,10 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
 
   function hideSelected() {
     if (!selectedConcept) return;
-    const toHide = selectedConcept.elements;
+    const toHide = scene.selected.length ? scene.selected : selectedConcept.elements;
     setSelectedPartId(null);
     setSelectedConcept(null);
+    setActiveFindingId(null);
     setScene((s) => ({
       ...s,
       hidden: Array.from(new Set([...(s.hidden ?? []), ...toHide])),
@@ -264,11 +453,47 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
   }
 
   function toggleSystem(id: SystemId) {
-    setScene((s) => {
-      const has = s.visible.includes(id);
-      const visible = has ? s.visible.filter((sys) => sys !== id) : [...s.visible, id];
-      return { ...s, visible };
-    });
+    const has = scene.visible.includes(id);
+    const nextVisible = has ? scene.visible.filter((sys) => sys !== id) : [...scene.visible, id];
+    applyVisibleSystems(nextVisible);
+  }
+
+  function soloSystem(id: SystemId) {
+    const isAlreadySolo =
+      scene.visible.length === 1 && scene.visible[0] === id;
+    if (isAlreadySolo) {
+      const defaults = defaultVisible(sex).filter((sysId) =>
+        orderedSystems.some((sys) => sys.id === sysId),
+      );
+      applyVisibleSystems(defaults);
+    } else {
+      applyVisibleSystems([id]);
+    }
+  }
+
+  function toggleCardiovascular() {
+    if (!availableCardioSystems.length) return;
+    const cardioSet = new Set<SystemId>(availableCardioSystems);
+    const nextVisible = cardioAllOn
+      ? scene.visible.filter((id) => !cardioSet.has(id))
+      : Array.from(new Set([...scene.visible, ...availableCardioSystems]));
+    applyVisibleSystems(nextVisible);
+  }
+
+  const showAllTargetSystems = useMemo(
+    () => orderedSystems.filter((sys) => sys.id !== 'pregnancy').map((sys) => sys.id),
+    [orderedSystems],
+  );
+  const allStandardVisible =
+    showAllTargetSystems.length > 0 &&
+    showAllTargetSystems.every((id) => scene.visible.includes(id));
+
+  function showAllSystems() {
+    applyVisibleSystems(showAllTargetSystems);
+  }
+
+  function hideAllSystems() {
+    applyVisibleSystems([]);
   }
 
   function toggleSpread() {
@@ -292,7 +517,10 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
   function resetAll() {
     setSelectedPartId(null);
     setSelectedConcept(null);
+    setActiveFindingId(null);
     setShowLayers(false);
+    setShowConditions(true);
+    setDisabledFindingIds([]);
     setScene({
       ...initial(sex),
       visible: defaultVisible(sex),
@@ -309,6 +537,10 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
   const anatomyDescription = primaryPart
     ? explanation(primaryPart.name, primaryPart.system, sex)
     : '';
+  const visibleSelectedCount = scene.selected.length;
+  const totalSelectedCount = selectedConcept?.elements.length ?? visibleSelectedCount;
+  const isPartiallyVisible =
+    !!selectedConcept && visibleSelectedCount > 0 && visibleSelectedCount < totalSelectedCount;
 
   return (
     <div className="pb-shell">
@@ -376,6 +608,25 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
           </div>
         </div>
 
+        <div className="pb-sex-switch" role="group" aria-label="Demo patient anatomy switch">
+          <button
+            type="button"
+            className={sex === 'male' ? 'is-active' : undefined}
+            aria-pressed={sex === 'male'}
+            onClick={() => handleSwitchPatient('male')}
+          >
+            Male
+          </button>
+          <button
+            type="button"
+            className={sex === 'female' ? 'is-active' : undefined}
+            aria-pressed={sex === 'female'}
+            onClick={() => handleSwitchPatient('female')}
+          >
+            Female
+          </button>
+        </div>
+
         <div className="pb-allergy-banner" role="note" aria-label="Allergies">
           <AlertTriangle aria-hidden="true" />
           <span className="pb-allergy-label">Allergies:</span>
@@ -399,6 +650,7 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
               key={`brief-${sex}-${reload}`}
               atlas={atlas}
               state={scene}
+              conditionHighlights={conditionHighlights}
               progressivePicking={true}
               dark={dark}
               framing={framing}
@@ -437,6 +689,28 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
             </div>
           )}
 
+          {atlas && showConditions && activeFindings.length > 0 && (
+            <div className="pb-severity-legend" role="note" aria-label="Clinical severity legend">
+              <span className="pb-legend-item">
+                <span className="pb-sev-dot is-high" aria-hidden="true" />
+                <span>High</span>
+              </span>
+              <span className="pb-legend-item">
+                <span className="pb-sev-dot is-moderate" aria-hidden="true" />
+                <span>Moderate</span>
+              </span>
+              <span className="pb-legend-item">
+                <span className="pb-sev-dot is-low" aria-hidden="true" />
+                <span>Low / stable</span>
+              </span>
+              <span className="pb-legend-sep" aria-hidden="true" />
+              <span className="pb-legend-item">
+                <span className="pb-sev-dot is-selected" aria-hidden="true" />
+                <span>Selected</span>
+              </span>
+            </div>
+          )}
+
           <div className="pb-view-orientation">
             <ViewCube inner={cubeRef} onView={handleView} disabled={!atlas} />
             <div className="view-select">
@@ -464,35 +738,127 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
           </div>
 
           {showLayers && atlas && (
-            <div className="pb-layers-popover" role="region" aria-label="Anatomical layers">
+            <div className="pb-layers-popover" role="region" aria-label="Body system visibility filter">
               <div className="pb-layers-head">
-                <h3>Anatomical Layers</h3>
-                <IconButton title="Close layers" onClick={() => setShowLayers(false)}>
+                <div className="pb-layers-title">
+                  <h3>Body Systems</h3>
+                  <span className="pb-layers-status">{systemStatusText}</span>
+                </div>
+                <IconButton title="Close systems filter" onClick={() => setShowLayers(false)}>
                   <X />
                 </IconButton>
               </div>
+
+              <div className="pb-layers-actions">
+                <button
+                  type="button"
+                  className="pb-layers-quick-btn"
+                  onClick={showAllSystems}
+                  disabled={allStandardVisible && !scene.visible.includes('pregnancy')}
+                >
+                  Show All
+                </button>
+                <button
+                  type="button"
+                  className="pb-layers-quick-btn"
+                  onClick={hideAllSystems}
+                  disabled={activeSystemCount === 0}
+                >
+                  Hide All
+                </button>
+                {availableCardioSystems.length > 0 && (
+                  <button
+                    type="button"
+                    className={`pb-layers-quick-btn is-group ${cardioAllOn ? 'is-on' : cardioSomeOn ? 'is-partial' : ''}`}
+                    aria-pressed={cardioAllOn}
+                    onClick={toggleCardiovascular}
+                    title="Toggle Cardiac, Arterial, and Venous systems together"
+                  >
+                    Cardiovascular
+                  </button>
+                )}
+              </div>
+
               <div className="pb-layers-body">
-                {availableSystems.map((sys) => {
+                {coreSystems.map((sys) => {
                   const active = scene.visible.includes(sys.id);
+                  const isSolo = scene.visible.length === 1 && scene.visible[0] === sys.id;
                   return (
-                    <button
-                      key={sys.id}
-                      type="button"
-                      className="pb-layer-row"
-                      aria-pressed={active}
-                      onClick={() => toggleSystem(sys.id)}
-                    >
-                      <span className="pb-layer-left">
-                        <SystemGlyph id={sys.id} />
-                        <span>{sys.name}</span>
-                      </span>
-                      <span className="pb-layer-count">
-                        {active ? sys.count : 'Off'}
-                      </span>
-                    </button>
+                    <div key={sys.id} className={`pb-layer-item ${active ? 'is-active' : ''}`}>
+                      <button
+                        type="button"
+                        className="pb-layer-row"
+                        aria-pressed={active}
+                        onClick={() => toggleSystem(sys.id)}
+                      >
+                        <span className="pb-layer-left">
+                          <SystemGlyph id={sys.id} />
+                          <span>{sys.name}</span>
+                        </span>
+                        <span className="pb-layer-count">
+                          {active ? sys.count : 'Off'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="pb-layer-solo"
+                        aria-pressed={isSolo}
+                        aria-label={`Show only ${sys.name}`}
+                        title={isSolo ? 'Restore default systems' : `Show only ${sys.name}`}
+                        onClick={() => soloSystem(sys.id)}
+                      >
+                        Only
+                      </button>
+                    </div>
                   );
                 })}
+
+                {extraSystems.length > 0 && (
+                  <>
+                    <div className="pb-layers-group-label">Dataset-specific layers</div>
+                    {extraSystems.map((sys) => {
+                      const active = scene.visible.includes(sys.id);
+                      const isSolo = scene.visible.length === 1 && scene.visible[0] === sys.id;
+                      return (
+                        <div key={sys.id} className="pb-layer-entry">
+                          <div className={`pb-layer-item ${active ? 'is-active' : ''}`}>
+                            <button
+                              type="button"
+                              className="pb-layer-row"
+                              aria-pressed={active}
+                              onClick={() => toggleSystem(sys.id)}
+                            >
+                              <span className="pb-layer-left">
+                                <SystemGlyph id={sys.id} />
+                                <span>{sys.name}</span>
+                              </span>
+                              <span className="pb-layer-count">
+                                {active ? sys.count : 'Off'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              className="pb-layer-solo"
+                              aria-pressed={isSolo}
+                              aria-label={`Show only ${sys.name}`}
+                              title={isSolo ? 'Restore default systems' : `Show only ${sys.name}`}
+                              onClick={() => soloSystem(sys.id)}
+                            >
+                              Only
+                            </button>
+                          </div>
+                          {sys.id === 'pregnancy' && (
+                            <p className="pb-layer-note">
+                              Separate pregnancy reference — positioned outside the non-pregnant abdomen.
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </>
+                )}
               </div>
+
               <div className="pb-layers-foot">
                 <div className="pb-layers-foot-row">
                   <span>Outer body surface</span>
@@ -507,13 +873,14 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
                   aria-label="Outer body surface opacity"
                   onChange={(e) => {
                     const value = Number(e.target.value);
+                    const nextVisible: SystemId[] =
+                      value > 0 && !scene.visible.includes('integumentary')
+                        ? [...scene.visible, 'integumentary']
+                        : scene.visible;
                     setScene((s) => ({
                       ...s,
                       skinOpacity: value,
-                      visible:
-                        value > 0 && !s.visible.includes('integumentary')
-                          ? [...s.visible, 'integumentary']
-                          : s.visible,
+                      visible: nextVisible,
                     }));
                   }}
                 />
@@ -557,7 +924,10 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
               disabled={!atlas}
             >
               <Layers3 />
-              <span>Layers</span>
+              <span>
+                Systems
+                {atlas ? ` · ${activeSystemCount}/${orderedSystems.length}` : ''}
+              </span>
             </button>
             <button
               type="button"
@@ -598,6 +968,74 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
               </div>
             )}
 
+            {/* Stage 2: Clinical Findings list with master & per-finding toggles */}
+            <section className="pb-findings-section" aria-label="Clinical condition highlights">
+              <div className="pb-findings-head">
+                <div className="pb-findings-title">
+                  <h3>Clinical Findings</h3>
+                  <span className="pb-findings-demo-tag">Fictional demo</span>
+                </div>
+                <button
+                  type="button"
+                  className="pb-master-toggle"
+                  aria-pressed={showConditions}
+                  onClick={() => setShowConditions((on) => !on)}
+                >
+                  {showConditions ? <Eye /> : <EyeOff />}
+                  <span>{showConditions ? 'On' : 'Off'}</span>
+                </button>
+              </div>
+
+              <div className="pb-findings-list" role="list">
+                {DEMO_CLINICAL_FINDINGS.map((finding) => {
+                  const target = findingTargets.get(finding.id);
+                  const findingEnabled = showConditions && !disabledFindingIds.includes(finding.id);
+                  const isActive = activeFindingId === finding.id;
+                  const systemHidden =
+                    !!target && !scene.visible.includes(target.primarySystem);
+                  return (
+                    <div
+                      key={finding.id}
+                      role="listitem"
+                      className={`pb-finding-row is-${finding.severity} ${isActive ? 'is-active' : ''} ${!findingEnabled ? 'is-dim' : ''}`}
+                    >
+                      <button
+                        type="button"
+                        className="pb-finding-select"
+                        onClick={() => handleSelectFinding(finding)}
+                        disabled={!target}
+                      >
+                        <span className="pb-finding-meta">
+                          <span className={`pb-sev-dot is-${finding.severity}`} aria-hidden="true" />
+                          <span className="pb-finding-sev">{SEVERITY_LABELS[finding.severity]}</span>
+                          {systemHidden && <span className="pb-finding-hidden">Hidden</span>}
+                        </span>
+                        <span className="pb-finding-name">{finding.title}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="pb-finding-eye"
+                        aria-pressed={!disabledFindingIds.includes(finding.id)}
+                        aria-label={
+                          disabledFindingIds.includes(finding.id)
+                            ? `Show ${finding.title} highlight`
+                            : `Hide ${finding.title} highlight`
+                        }
+                        title={
+                          disabledFindingIds.includes(finding.id)
+                            ? 'Show highlight'
+                            : 'Hide highlight'
+                        }
+                        onClick={() => toggleFindingVisibility(finding.id)}
+                      >
+                        {disabledFindingIds.includes(finding.id) ? <EyeOff /> : <Eye />}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
             {!selectedConcept ? (
               <>
                 <div className="pb-empty-state">
@@ -606,8 +1044,8 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
                   </div>
                   <h3>No anatomical region selected</h3>
                   <p>
-                    Click any structure on the 3D body to inspect its identifier, anatomical
-                    context, and placeholder case-details record.
+                    Click any structure on the 3D body or select a fictional clinical finding above
+                    to inspect its identifier, anatomical context, and case details.
                   </p>
                 </div>
 
@@ -635,17 +1073,18 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
                 )}
 
                 <section className="pb-section">
-                  <h3>Stage 1 clinical workspace</h3>
+                  <h3>Stage 2 clinical workspace</h3>
                   <p className="pb-section-note">
-                    This preview uses fictional demonstration data only. Structured clinical
-                    records, imaging links, and multi-region condition highlighting will connect
-                    in later stages.
+                    Demonstration markers use fictional data only and do not represent real
+                    diagnoses, medical advice, or prescriptions.
                   </p>
                   <dl className="pb-dl">
-                    <dt>Visible layers</dt>
-                    <dd>{scene.visible.length} systems</dd>
+                    <dt>Visible systems</dt>
+                    <dd>
+                      {atlas ? `${activeSystemCount} of ${orderedSystems.length}` : `${scene.visible.length}`}
+                    </dd>
                     <dt>Model source</dt>
-                    <dd>Male BodyParts3D</dd>
+                    <dd>{edition(sex).label} · {edition(sex).dataset}</dd>
                   </dl>
                 </section>
               </>
@@ -654,10 +1093,14 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
                 <div className="pb-selected-header">
                   <div className="pb-selected-kicker">
                     <span>{primaryPart ? systemName(primaryPart.system) : 'Anatomical region'}</span>
-                    {selectedConcept.elements.length > 1 && (
+                    {totalSelectedCount > 1 && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span>{selectedConcept.elements.length} meshes</span>
+                        <span>
+                          {isPartiallyVisible
+                            ? `${visibleSelectedCount} of ${totalSelectedCount} meshes visible`
+                            : `${visibleSelectedCount} meshes`}
+                        </span>
                       </>
                     )}
                   </div>
@@ -678,9 +1121,29 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
                   </dl>
                 </div>
 
-                {demoRegionNote && (
+                {selectedFindings.length > 0 &&
+                  selectedFindings.map((finding) => (
+                    <div
+                      key={finding.id}
+                      className={`pb-region-alert is-${finding.severity}`}
+                      role="note"
+                    >
+                      <div className="pb-region-alert-head">
+                        <span className={`pb-sev-dot is-${finding.severity}`} aria-hidden="true" />
+                        <span>
+                          {finding.title} · {SEVERITY_LABELS[finding.severity]} (Demo)
+                        </span>
+                      </div>
+                      <p>{finding.summary}</p>
+                      <span className="pb-region-alert-meta">
+                        {finding.department} · {formatClinicalDate(finding.updatedDate)}
+                      </span>
+                    </div>
+                  ))}
+
+                {!selectedFindings.length && demoRegionNote && (
                   <div
-                    className={`pb-region-alert ${demoRegionNote.attention === 'alert' ? 'is-alert' : ''}`}
+                    className={`pb-region-alert ${demoRegionNote.attention === 'alert' ? 'is-high' : 'is-moderate'}`}
                     role="note"
                   >
                     <div className="pb-region-alert-head">
@@ -727,17 +1190,18 @@ export function PatientBrief({ onOpenAtlas }: PatientBriefProps) {
                 )}
 
                 <section className="pb-section" aria-label="Placeholder case details">
-                  <h3>Case details (placeholder)</h3>
+                  <h3>Case details (demo)</h3>
                   <p className="pb-section-note">
-                    Demonstration placeholder for Stage 1. No patient diagnosis or prescription
-                    data is generated.
+                    Fictional demonstration record only. No diagnosis, medical advice, or
+                    prescription data is generated.
                   </p>
                   <div className="pb-placeholder-list">
                     <div className="pb-placeholder-row">
                       <strong>Clinical observations</strong>
                       <span>
-                        No structured observations attached to{' '}
-                        {displayName(selectedConcept.name, 'en')} in this demo record.
+                        {selectedFindings.length
+                          ? `${selectedFindings.length} fictional marker${selectedFindings.length === 1 ? '' : 's'} linked to ${displayName(selectedConcept.name, 'en')}.`
+                          : `No structured observations attached to ${displayName(selectedConcept.name, 'en')} in this demo record.`}
                       </span>
                     </div>
                     <div className="pb-placeholder-row">

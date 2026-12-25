@@ -173,7 +173,15 @@ function GuideRows({ rows, touch, exploring }: { rows: GuideRow[]; touch: boolea
   );
 }
 
-export default function Home({ onOpenPatientBrief }: { onOpenPatientBrief?: () => void } = {}) {
+export default function Home({
+  onOpenPatientBrief,
+  initialBody,
+  onBodyChange,
+}: {
+  onOpenPatientBrief?: () => void;
+  initialBody?: Sex;
+  onBodyChange?: (sex: Sex) => void;
+} = {}) {
   const [maleOnly, setMaleOnly] = useState(startMaleOnly);
   const [courseSelection, setCourseSelection] = useState<string | undefined>(
     urlParams.get('lab') ?? urlParams.get('block') ?? undefined,
@@ -191,7 +199,7 @@ export default function Home({ onOpenPatientBrief }: { onOpenPatientBrief?: () =
       history.replaceState(null, '', url);
     }
   }
-  const [sex, setSex] = useState<Sex>(startingSex);
+  const [sex, setSex] = useState<Sex>(() => (startBones ? 'female' : (initialBody ?? startingSex)));
   const [boneMode, setBoneMode] = useState(startBones);
   const [compareMode, setCompareMode] = useState(!!initialCompare);
   const [comparePreset, setComparePreset] = useState<ComparePresetId>(initialCompare ?? 'pelvis-bones');
@@ -742,6 +750,7 @@ export default function Home({ onOpenPatientBrief }: { onOpenPatientBrief?: () =
     setPresetId('default');
     setScene(initial(next));
     setSex(next);
+    onBodyChange?.(next);
     writeLocal('body', next);
   };
   useLayoutEffect(() => {

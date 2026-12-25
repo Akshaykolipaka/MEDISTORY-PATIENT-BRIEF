@@ -1,4 +1,5 @@
-import type { Sex } from './anatomy';
+import type { Atlas, ClinicalSeverity, Concept, Part, Sex, SystemId } from './anatomy';
+import { SYSTEMS } from './anatomy';
 
 export type ClinicalEventKind = 'visit' | 'imaging' | 'lab' | 'procedure' | 'medication' | 'note';
 export type ClinicalAttention = 'routine' | 'review' | 'alert';
@@ -35,8 +36,42 @@ export interface DemoRegionNote {
   note: string;
 }
 
+export interface FindingTargetSpec {
+  conceptIds: string[];
+  partIds?: string[];
+  primarySystem: SystemId;
+}
+
+export interface ClinicalFinding {
+  id: string;
+  title: string;
+  severity: ClinicalSeverity;
+  updatedDate: string;
+  department: string;
+  summary: string;
+  eventId?: string;
+  targets: Record<Sex, FindingTargetSpec>;
+  isDemo: true;
+}
+
+export interface ResolvedFindingTarget {
+  concept: Concept;
+  ids: string[];
+  primarySystem: SystemId;
+}
+
+export interface ReconciledSelection {
+  selectedIds: string[];
+  selectedConcept: Concept | null;
+  selectedPartId: string | null;
+  focusIds: string[] | undefined;
+  isolate: boolean;
+  ghost: boolean;
+  totalConceptParts: number;
+}
+
 /**
- * Clearly labelled fictional demonstration patient record for Stage 1 UI preview.
+ * Clearly labelled fictional demonstration patient record for UI preview.
  * Do not substitute real patient information here.
  */
 export const DEMO_PATIENT: PatientProfile = {
@@ -127,7 +162,6 @@ export const DEMO_TIMELINE_EVENTS: ClinicalEvent[] = [
 
 /**
  * Optional read-only demo annotations matched by verified concept IDs from public/models/atlas.json.
- * Purely informational in Stage 1; does not alter 3D shaders or geometry.
  */
 export const DEMO_REGION_NOTES: DemoRegionNote[] = [
   {
@@ -149,12 +183,183 @@ export const DEMO_REGION_NOTES: DemoRegionNote[] = [
     note: 'Linked to fictional imaging entry 2026-02-14 for interface preview only.',
   },
   {
+    conceptId: 'FMA13072',
+    label: 'Follow-up region marker (demo)',
+    attention: 'review',
+    note: 'Linked to fictional orthopedic consultation 2025-08-04 for interface preview only.',
+  },
+  {
     conceptId: 'FMA9921',
     label: 'Follow-up region marker (demo)',
     attention: 'review',
     note: 'Linked to fictional orthopedic consultation 2025-08-04 for interface preview only.',
   },
 ];
+
+/**
+ * Separate fictional female demonstration patient record for URL-synced Male/Female preview.
+ * DEMO_PATIENT (Aarav Mehta, Male) above remains completely unchanged.
+ */
+export const DEMO_PATIENT_FEMALE: PatientProfile = {
+  id: 'MS-DEMO-0420',
+  name: 'Meera Iyer',
+  age: 38,
+  gender: 'Female',
+  sex: 'female',
+  bloodGroup: 'A+',
+  allergies: ['Sulfa antibiotics (mild rash)'],
+  department: 'Internal Medicine (Demo)',
+  attending: 'Dr. S. Menon (Fictional)',
+  lastUpdated: '2026-11-18',
+  isDemo: true,
+};
+
+/**
+ * Read-only demo annotations matched by verified concept IDs from public/models/atlas-female.json.
+ */
+export const DEMO_REGION_NOTES_FEMALE: DemoRegionNote[] = [
+  {
+    conceptId: 'HRA:heart',
+    label: 'Priority review marker (demo)',
+    attention: 'alert',
+    note: 'Linked to fictional encounter MS-DEMO-0420 / 2026-09-09 for interface preview only.',
+  },
+  {
+    conceptId: 'HRA:lungs_R',
+    label: 'Imaging reference marker (demo)',
+    attention: 'review',
+    note: 'Linked to fictional imaging entry 2026-02-14 for interface preview only.',
+  },
+  {
+    conceptId: 'HRA:left_lungs_L',
+    label: 'Imaging reference marker (demo)',
+    attention: 'review',
+    note: 'Linked to fictional imaging entry 2026-02-14 for interface preview only.',
+  },
+  {
+    conceptId: 'HRA:lumbar_vertebra_1',
+    label: 'Follow-up region marker (demo)',
+    attention: 'review',
+    note: 'Linked to fictional orthopedic consultation 2025-08-04 for interface preview only.',
+  },
+];
+
+export function readSexFromSearch(search: string): Sex {
+  return new URLSearchParams(search).get('body') === 'female' ? 'female' : 'male';
+}
+
+export function getDemoPatient(sex: Sex): PatientProfile {
+  return sex === 'female' ? DEMO_PATIENT_FEMALE : DEMO_PATIENT;
+}
+
+export function getDemoRegionNotes(sex: Sex): DemoRegionNote[] {
+  return sex === 'female' ? DEMO_REGION_NOTES_FEMALE : DEMO_REGION_NOTES;
+}
+
+/**
+ * Fictional Stage 2 demonstration findings mapped to verified concept and part IDs
+ * across both atlas.json (male) and atlas-female.json (female).
+ * Do not treat these as real diagnoses, clinical advice, or prescriptions.
+ */
+export const DEMO_CLINICAL_FINDINGS: ClinicalFinding[] = [
+  {
+    id: 'finding-cardiac',
+    title: 'Cardiac review marker',
+    severity: 'high',
+    updatedDate: '2026-09-09',
+    department: 'Cardiology Clinic',
+    summary: 'Fictional high-severity demonstration marker linked to the heart for Stage 2 3D highlighting only.',
+    eventId: 'evt-06',
+    targets: {
+      male: {
+        conceptIds: ['FMA7088'],
+        partIds: ['FJ2417'],
+        primarySystem: 'cardiac',
+      },
+      female: {
+        conceptIds: ['HRA:heart'],
+        partIds: ['HRAF0615'],
+        primarySystem: 'cardiac',
+      },
+    },
+    isDemo: true,
+  },
+  {
+    id: 'finding-pulmonary',
+    title: 'Bilateral lung imaging note',
+    severity: 'moderate',
+    updatedDate: '2026-02-14',
+    department: 'Diagnostic Radiology',
+    summary: 'Fictional moderate-severity demonstration marker spanning both right and left lungs simultaneously.',
+    eventId: 'evt-04',
+    targets: {
+      male: {
+        conceptIds: ['FMA7309', 'FMA7310'],
+        partIds: ['FJ2449', 'FJ2441'],
+        primarySystem: 'respiratory',
+      },
+      female: {
+        conceptIds: ['HRA:lungs_R', 'HRA:left_lungs_L'],
+        primarySystem: 'respiratory',
+      },
+    },
+    isDemo: true,
+  },
+  {
+    id: 'finding-lumbar',
+    title: 'Lumbar vertebra baseline note',
+    severity: 'low',
+    updatedDate: '2025-08-04',
+    department: 'Orthopedics',
+    summary: 'Fictional low/stable demonstration marker attached to L1 vertebra for interface preview only.',
+    eventId: 'evt-03',
+    targets: {
+      male: {
+        conceptIds: ['FMA13072'],
+        partIds: ['FJ3157'],
+        primarySystem: 'skeletal',
+      },
+      female: {
+        conceptIds: ['HRA:lumbar_vertebra_1'],
+        partIds: ['HRAF0855'],
+        primarySystem: 'skeletal',
+      },
+    },
+    isDemo: true,
+  },
+];
+
+export const CORE_SYSTEM_ORDER: readonly SystemId[] = [
+  'skeletal',
+  'muscular',
+  'nervous',
+  'cardiac',
+  'arterial',
+  'venous',
+  'respiratory',
+  'digestive',
+  'urinary',
+  'lymphatic',
+  'endocrine',
+  'reproductive',
+  'integumentary',
+  'connective',
+  'sensory',
+];
+
+export const CARDIOVASCULAR_SYSTEMS: readonly SystemId[] = ['cardiac', 'arterial', 'venous'];
+
+export const SEVERITY_RANK: Record<ClinicalSeverity, number> = {
+  low: 1,
+  moderate: 2,
+  high: 3,
+};
+
+export const SEVERITY_LABELS: Record<ClinicalSeverity, string> = {
+  high: 'High',
+  moderate: 'Moderate',
+  low: 'Low / stable',
+};
 
 export const DEFAULT_TIMELINE_START = '2024-01-01';
 export const DEFAULT_TIMELINE_END = '2026-12-31';
@@ -184,4 +389,210 @@ export function formatClinicalDate(isoDate: string): string {
     day: 'numeric',
     timeZone: 'UTC',
   }).format(date);
+}
+
+/**
+ * Returns core 15 systems present in the loaded atlas followed by any dataset-specific
+ * systems (e.g. brain, donor-muscle, pregnancy in the female dataset).
+ */
+export function getOrderedSystems(atlas: Atlas | null): {
+  id: SystemId;
+  name: string;
+  color: string;
+  description: string;
+  count: number;
+  isDatasetExtra: boolean;
+}[] {
+  if (!atlas) return [];
+  const counts = new Map<SystemId, number>();
+  for (const part of atlas.parts) {
+    counts.set(part.system, (counts.get(part.system) ?? 0) + 1);
+  }
+  const byId = new Map(SYSTEMS.map((sys) => [sys.id, sys]));
+  const coreSet = new Set<SystemId>(CORE_SYSTEM_ORDER);
+  const result: {
+    id: SystemId;
+    name: string;
+    color: string;
+    description: string;
+    count: number;
+    isDatasetExtra: boolean;
+  }[] = [];
+
+  for (const id of CORE_SYSTEM_ORDER) {
+    const count = counts.get(id) ?? 0;
+    const sys = byId.get(id);
+    if (count > 0 && sys) result.push({ ...sys, count, isDatasetExtra: false });
+  }
+  for (const sys of SYSTEMS) {
+    if (coreSet.has(sys.id)) continue;
+    const count = counts.get(sys.id) ?? 0;
+    if (count > 0) result.push({ ...sys, count, isDatasetExtra: true });
+  }
+  return result;
+}
+
+function expandFindingPartIds(atlas: Atlas, finding: ClinicalFinding): string[] {
+  const sex: Sex = atlas.sex ?? 'male';
+  const spec = finding.targets[sex];
+  if (!spec) return [];
+  const validParts = new Set(atlas.parts.map((p) => p.id));
+  const conceptMap = new Map(atlas.concepts.map((c) => [c.id, c]));
+  const ids = new Set<string>();
+
+  for (const conceptId of spec.conceptIds) {
+    const concept = conceptMap.get(conceptId);
+    if (concept) {
+      for (const elId of concept.elements) {
+        if (validParts.has(elId)) ids.add(elId);
+      }
+    }
+  }
+  if (spec.partIds) {
+    for (const partId of spec.partIds) {
+      if (validParts.has(partId)) ids.add(partId);
+    }
+  }
+  return Array.from(ids);
+}
+
+/**
+ * Expands active findings to a verified partId -> highest ClinicalSeverity map.
+ */
+export function resolveConditionHighlights(
+  atlas: Atlas | null,
+  findings: readonly ClinicalFinding[],
+): Record<string, ClinicalSeverity> {
+  if (!atlas || !findings.length) return {};
+  const map: Record<string, ClinicalSeverity> = {};
+  for (const finding of findings) {
+    const ids = expandFindingPartIds(atlas, finding);
+    for (const id of ids) {
+      const existing = map[id];
+      if (!existing || SEVERITY_RANK[finding.severity] > SEVERITY_RANK[existing]) {
+        map[id] = finding.severity;
+      }
+    }
+  }
+  return map;
+}
+
+/**
+ * Resolves a single clinical finding to its selectable Concept, verified part IDs,
+ * and primary SystemId in the loaded atlas.
+ */
+export function resolveFindingTarget(
+  atlas: Atlas | null,
+  finding: ClinicalFinding,
+): ResolvedFindingTarget | null {
+  if (!atlas) return null;
+  const sex: Sex = atlas.sex ?? 'male';
+  const spec = finding.targets[sex];
+  if (!spec) return null;
+  const ids = expandFindingPartIds(atlas, finding);
+  if (!ids.length) return null;
+
+  const conceptMap = new Map(atlas.concepts.map((c) => [c.id, c]));
+  const primaryConcept =
+    spec.conceptIds.map((cid) => conceptMap.get(cid)).find((c): c is Concept => !!c) ?? null;
+  const concept: Concept = {
+    id:
+      spec.conceptIds.length === 1 && primaryConcept
+        ? primaryConcept.id
+        : `FINDING:${finding.id}`,
+    name:
+      spec.conceptIds.length === 1 && primaryConcept
+        ? primaryConcept.name
+        : finding.title,
+    elements: ids,
+  };
+  return {
+    concept,
+    ids,
+    primarySystem: spec.primarySystem,
+  };
+}
+
+/**
+ * Safely reconciles selection, concept, active part ID, focus, isolate, and ghost states
+ * after system visibility changes:
+ * - Never allows a hidden-system part to remain in selectedIds or focusIds (preventing leak).
+ * - Preserves partial selection for multi-system structures (e.g. Heart) while >= 1 part remains visible.
+ * - Clears selection, isolate, ghost, and focus only when zero parts remain visible.
+ */
+export function reconcileSelectionForSystems(
+  atlas: Atlas | null,
+  selectedIds: readonly string[],
+  selectedConcept: Concept | null,
+  selectedPartId: string | null,
+  focusIds: readonly string[] | undefined,
+  nextVisibleSystems: readonly SystemId[],
+  hiddenIds: readonly string[] | undefined,
+  isolate: boolean,
+  ghost: boolean,
+): ReconciledSelection {
+  if (!atlas || (!selectedIds.length && !selectedConcept)) {
+    return {
+      selectedIds: [],
+      selectedConcept: null,
+      selectedPartId: null,
+      focusIds: undefined,
+      isolate: false,
+      ghost: false,
+      totalConceptParts: 0,
+    };
+  }
+
+  const partMap = new Map<string, Part>();
+  for (const part of atlas.parts) partMap.set(part.id, part);
+
+  const visibleSet = new Set<SystemId>(nextVisibleSystems);
+  const hiddenSet = new Set<string>(hiddenIds ?? []);
+  const isPartVisible = (id: string) => {
+    const part = partMap.get(id);
+    return !!part && visibleSet.has(part.system) && !hiddenSet.has(id);
+  };
+
+  // Evaluate against the concept's full element set when available so toggling a
+  // hidden system back ON can restore only currently-visible members cleanly,
+  // while never re-exposing components whose systems remain hidden.
+  const sourceIds = selectedIds.length ? selectedIds : selectedConcept?.elements ?? [];
+  const totalConceptParts = selectedConcept?.elements.length ?? sourceIds.length;
+  const remainingIds = sourceIds.filter(isPartVisible);
+
+  if (!remainingIds.length) {
+    return {
+      selectedIds: [],
+      selectedConcept: null,
+      selectedPartId: null,
+      focusIds: undefined,
+      isolate: false,
+      ghost: false,
+      totalConceptParts: 0,
+    };
+  }
+
+  const remainingFocus = focusIds?.length ? focusIds.filter(isPartVisible) : undefined;
+  const nextPartId =
+    selectedPartId && remainingIds.includes(selectedPartId)
+      ? selectedPartId
+      : remainingIds[0];
+
+  // Clear ghost when no other systems remain visible to ghost against,
+  // and keep isolate safe by scoping it strictly to remaining visible IDs.
+  const otherVisibleExists = atlas.parts.some(
+    (part) => visibleSet.has(part.system) && !hiddenSet.has(part.id) && !remainingIds.includes(part.id),
+  );
+  const nextGhost = !isolate && ghost && otherVisibleExists;
+  const nextIsolate = isolate;
+
+  return {
+    selectedIds: remainingIds,
+    selectedConcept,
+    selectedPartId: nextPartId,
+    focusIds: remainingFocus && remainingFocus.length ? remainingFocus : undefined,
+    isolate: nextIsolate,
+    ghost: nextGhost,
+    totalConceptParts,
+  };
 }

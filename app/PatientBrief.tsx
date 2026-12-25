@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Calendar,
+  ArrowLeft,
   ChevronDown,
   Crosshair,
   Eye,
   EyeOff,
+  FileText,
   Focus,
   Hand,
   Layers3,
@@ -21,6 +22,9 @@ import {
 } from 'lucide-react';
 import './patient-brief.css';
 import AnatomyScene from './scene';
+import { MedicalTimeline } from './MedicalTimeline';
+import { PatientOverview } from './PatientOverview';
+import { PrescriptionPanel } from './PrescriptionPanel';
 import { ModelProgress, useModel } from './model-resource';
 import { BrandMark } from './BrandMark';
 import { IconButton, SystemGlyph, ViewCube } from './controls';
@@ -50,20 +54,46 @@ import {
   DEFAULT_TIMELINE_END,
   DEFAULT_TIMELINE_START,
   DEMO_CLINICAL_FINDINGS,
-  DEMO_TIMELINE_EVENTS,
-  EVENT_KIND_LABELS,
   SEVERITY_LABELS,
+  TIMELINE_CATEGORY_LABELS,
+  captureIsolationSnapshot,
+  computeAnatomicalDistribution,
+  computeClinicalTrends,
+  computePatientOverviewMetrics,
+  filterAndSortTimelineEvents,
   formatClinicalDate,
+  getDatePresetRange,
   getDemoPatient,
   getDemoRegionNotes,
+  getDemoTimelineEvents,
+  getEventsForFinding,
+  getEventsForSelection,
+  getFindingForEvent,
+  getFindingsForSelection,
   getOrderedSystems,
+  pushNavHistory,
   readSexFromSearch,
   reconcileSelectionForSystems,
   resolveConditionHighlights,
+  resolveEventAnatomyTarget,
   resolveFindingTarget,
+  restoreIsolationSnapshot,
   type ClinicalEvent,
   type ClinicalFinding,
+  type ClinicalNavEntry,
+  type IsolationOrigin,
+  type IsolationSnapshot,
+  type TimelineCategory,
+  type TimelineFilterSnapshot,
+  type TimelinePresetId,
+  type TimelineSortOrder,
 } from './patient-brief-data';
+import {
+  createDemoSamplePrescriptions,
+  getPrescriptionsForSelection,
+  resolvePrescriptionAnatomy,
+  type PrescriptionRecord,
+} from './prescription-anatomy-map';
 
 const briefAtlasCache = new Map<string, Atlas>();
 
@@ -90,12 +120,38 @@ export function PatientBrief({ onOpenAtlas, body, onBodyChange }: PatientBriefPr
   const [activeFindingId, setActiveFindingId] = useState<string | null>(null);
   const [startDate, setStartDate] = useState(DEFAULT_TIMELINE_START);
   const [endDate, setEndDate] = useState(DEFAULT_TIMELINE_END);
+  const [activePreset, setActivePreset] = useState<TimelinePresetId>('all');
+  const [activeCategory, setActiveCategory] = useState<TimelineCategory | 'all'>('all');
+  const [sortOrder, setSortOrder] = useState<TimelineSortOrder>('asc');
   const [activeEventId, setActiveEventId] = useState<string | null>(null);
+  const [isolationSnapshot, setIsolationSnapshot] = useState<IsolationSnapshot | null>(null);
+  const [isolationOrigin, setIsolationOrigin] = useState<IsolationOrigin | null>(null);
+  const [savedTimelineFilters, setSavedTimelineFilters] = useState<TimelineFilterSnapshot | null>(null);
+  const [contextHistory, setContextHistory] = useState<ClinicalNavEntry[]>([]);
+  const [briefTab, setBriefTab] = useState<'workspace' | 'overview' | 'prescriptions'>('workspace');
+  const [prescriptions, setPrescriptions] = useState<PrescriptionRecord[]>(() =>
+    createDemoSamplePrescriptions(),
+  );
+  const [selectedPrescriptionId, setSelectedPrescriptionId] = useState<string | null>(
+    'rx-demo-cardiac',
+  );
+  const [activePrescriptionId, setActivePrescriptionId] = useState<string | null>(null);
 
   const counter = useRef(1);
   const cubeRef = useRef<HTMLDivElement | null>(null);
   const inspectorBodyRef = useRef<HTMLDivElement | null>(null);
+  const eventCardRef = useRef<HTMLElement | null>(null);
   const prevSexRef = useRef<Sex>(sex);
+  const objectUrlsRef = useRef<Set<string>>(new Set());
+
+  // Release temporary browser object URLs on unmount (no permanent storage used).
+  useEffect(() => {
+    const urls = objectUrlsRef.current;
+    return () => {
+      for (const url of urls) URL.revokeObjectURL(url);
+      urls.clear();
+    };
+  }, []);
 
   useEffect(() => {
     if (body !== undefined) return;
@@ -118,8 +174,18 @@ export function PatientBrief({ onOpenAtlas, body, onBodyChange }: PatientBriefPr
     setActiveFindingId(null);
     setDisabledFindingIds([]);
     setActiveEventId(null);
+    setStartDate(DEFAULT_TIMELINE_START);
+    setEndDate(DEFAULT_TIMELINE_END);
+    setActivePreset('all');
+    setActiveCategory('all');
+    setSortOrder('asc');
     setShowLayers(false);
     setShowConditions(true);
+    setIsolationSnapshot(null);
+    setIsolationOrigin(null);
+    setSavedTimelineFilters(null);
+    setContextHistory([]);
+    setActivePrescriptionId(null);
     setError('');
     if (inspectorBodyRef.current) inspectorBodyRef.current.scrollTop = 0;
   }
@@ -220,18 +286,64 @@ export function PatientBrief({ onOpenAtlas, body, onBodyChange }: PatientBriefPr
     return map;
   }, [atlas]);
 
-  const filteredEvents = useMemo(() => {
-    return DEMO_TIMELINE_EVENTS.filter((event) => {
-      if (startDate && event.date < startDate) return false;
-      if (endDate && event.date > endDate) return false;
-      return true;
-    }).sort((a, b) => a.date.localeCompare(b.date));
-  }, [startDate, endDate]);
+  const timelineEvents = useMemo(() => getDemoTimelineEvents(sex), [sex]);
+
+  const filteredEvents = useMemo(
+    () =>
+      filterAndSortTimelineEvents(timelineEvents, {
+        startDate,
+        endDate,
+        category: activeCategory,
+        sortOrder,
+      }),
+    [timelineEvents, startDate, endDate, activeCategory, sortOrder],
+  );
+
+  const filteredEventIds = useMemo(
+    () => new Set(filteredEvents.map((event) => event.id)),
+    [filteredEvents],
+  );
+
+  // Enforce a single authoritative selected-event state: clear stale selection when filters exclude it.
+  useEffect(() => {
+    if (activeEventId && !filteredEventIds.has(activeEventId)) {
+      setActiveEventId(null);
+    }
+  }, [activeEventId, filteredEventIds]);
 
   const activeEvent: ClinicalEvent | null = useMemo(() => {
     if (!activeEventId) return null;
     return filteredEvents.find((event) => event.id === activeEventId) ?? null;
   }, [activeEventId, filteredEvents]);
+
+  const eventTargets = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof resolveEventAnatomyTarget>>();
+    for (const event of timelineEvents) {
+      map.set(event.id, resolveEventAnatomyTarget(atlas, event));
+    }
+    return map;
+  }, [atlas, timelineEvents]);
+
+  const linkedEventIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const [id, target] of eventTargets) {
+      if (target) set.add(id);
+    }
+    return set;
+  }, [eventTargets]);
+
+  const hiddenSystemEventIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const [id, target] of eventTargets) {
+      if (target && !scene.visible.includes(target.primarySystem)) set.add(id);
+    }
+    return set;
+  }, [eventTargets, scene.visible]);
+
+  const activeEventTarget = useMemo(
+    () => (activeEvent ? eventTargets.get(activeEvent.id) ?? null : null),
+    [activeEvent, eventTargets],
+  );
 
   const selectedPart = useMemo(() => {
     if (!selectedPartId) return null;
@@ -244,17 +356,101 @@ export function PatientBrief({ onOpenAtlas, body, onBodyChange }: PatientBriefPr
     return partMap.get(selectedConcept.elements[0]) ?? null;
   }, [selectedPart, selectedConcept, partMap]);
 
-  const selectedFindings = useMemo(() => {
-    if (!selectedConcept && !selectedPartId) return [];
-    const selectedSet = new Set(scene.selected);
-    if (selectedPartId) selectedSet.add(selectedPartId);
-    return DEMO_CLINICAL_FINDINGS.filter((finding) => {
-      const target = findingTargets.get(finding.id);
-      if (!target) return false;
-      if (selectedConcept && target.concept.id === selectedConcept.id) return true;
-      return target.ids.some((id) => selectedSet.has(id));
-    });
-  }, [selectedConcept, selectedPartId, scene.selected, findingTargets]);
+  const selectedFindings = useMemo(
+    () =>
+      getFindingsForSelection(
+        DEMO_CLINICAL_FINDINGS,
+        atlas,
+        selectedConcept,
+        selectedPartId,
+        scene.selected,
+      ),
+    [atlas, selectedConcept, selectedPartId, scene.selected],
+  );
+
+  const selectionEvents = useMemo(
+    () =>
+      getEventsForSelection(
+        timelineEvents,
+        atlas,
+        selectedConcept,
+        selectedPartId,
+        scene.selected,
+      ),
+    [timelineEvents, atlas, selectedConcept, selectedPartId, scene.selected],
+  );
+
+  const activeFinding = useMemo(
+    () => (activeFindingId ? DEMO_CLINICAL_FINDINGS.find((f) => f.id === activeFindingId) ?? null : null),
+    [activeFindingId],
+  );
+
+  const activeFindingEvents = useMemo(
+    () => getEventsForFinding(timelineEvents, activeFinding),
+    [timelineEvents, activeFinding],
+  );
+
+  const findingEventCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const finding of DEMO_CLINICAL_FINDINGS) {
+      map.set(finding.id, getEventsForFinding(timelineEvents, finding).length);
+    }
+    return map;
+  }, [timelineEvents]);
+
+  const activeEventFinding = useMemo(
+    () => getFindingForEvent(DEMO_CLINICAL_FINDINGS, activeEvent),
+    [activeEvent],
+  );
+
+  const overviewMetrics = useMemo(
+    () => computePatientOverviewMetrics(DEMO_CLINICAL_FINDINGS, timelineEvents, filteredEvents),
+    [timelineEvents, filteredEvents],
+  );
+
+  const clinicalTrends = useMemo(
+    () => computeClinicalTrends(DEMO_CLINICAL_FINDINGS, timelineEvents),
+    [timelineEvents],
+  );
+
+  const anatomicalDistribution = useMemo(
+    () => computeAnatomicalDistribution(atlas, DEMO_CLINICAL_FINDINGS),
+    [atlas],
+  );
+
+  const selectedPrescriptions = useMemo(
+    () =>
+      getPrescriptionsForSelection(
+        prescriptions,
+        atlas,
+        selectedConcept,
+        selectedPartId,
+        scene.selected,
+      ),
+    [prescriptions, atlas, selectedConcept, selectedPartId, scene.selected],
+  );
+
+  const activePrescription = useMemo(
+    () =>
+      activePrescriptionId
+        ? prescriptions.find((record) => record.id === activePrescriptionId) ?? null
+        : null,
+    [prescriptions, activePrescriptionId],
+  );
+
+  const activePrescriptionEvaluation = useMemo(
+    () =>
+      activePrescription
+        ? resolvePrescriptionAnatomy(
+            atlas,
+            activePrescription.extracted,
+            activePrescription.selectedRuleIds,
+          )
+        : null,
+    [atlas, activePrescription],
+  );
+
+  const hasActiveTimelineFilters = activePreset !== 'all' || activeCategory !== 'all';
 
   const demoRegionNote = useMemo(() => {
     if (!selectedConcept && !selectedPart) return null;
@@ -265,6 +461,12 @@ export function PatientBrief({ onOpenAtlas, body, onBodyChange }: PatientBriefPr
       null
     );
   }, [regionNotes, selectedConcept, selectedPart, primaryPart]);
+
+  useEffect(() => {
+    if (activeEventId && eventCardRef.current) {
+      eventCardRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [activeEventId]);
 
   useEffect(() => {
     if ((selectedConcept || selectedPartId) && inspectorBodyRef.current) {
@@ -324,6 +526,18 @@ export function PatientBrief({ onOpenAtlas, body, onBodyChange }: PatientBriefPr
     setSelectedPartId(reconciled.selectedPartId);
     if (!reconciled.selectedConcept) setActiveFindingId(null);
 
+    if (scene.isolate) {
+      if (!reconciled.selectedIds.length) {
+        setIsolationSnapshot(null);
+        setIsolationOrigin(null);
+      } else {
+        setIsolationSnapshot((prev) => ({
+          visible: [...nextVisible],
+          hidden: prev?.hidden ?? scene.hidden,
+        }));
+      }
+    }
+
     // Never touch scene.reset or scene.view here so camera position and zoom remain preserved.
     setScene((s) => ({
       ...s,
@@ -333,6 +547,178 @@ export function PatientBrief({ onOpenAtlas, body, onBodyChange }: PatientBriefPr
       isolate: reconciled.isolate,
       ghost: reconciled.ghost,
       rotate: false,
+    }));
+  }
+
+  function captureSnapshotIfEnteringIsolation() {
+    if (!scene.isolate) {
+      setIsolationSnapshot(captureIsolationSnapshot(scene.visible, scene.hidden));
+    }
+  }
+
+  function restoreFullBody() {
+    const restored = restoreIsolationSnapshot(isolationSnapshot, scene.visible, scene.hidden);
+    const reconciled = reconcileSelectionForSystems(
+      atlas,
+      scene.selected,
+      selectedConcept,
+      selectedPartId,
+      undefined,
+      restored.visible,
+      restored.hidden,
+      false,
+      false,
+    );
+
+    setIsolationSnapshot(null);
+    setIsolationOrigin(null);
+    setSelectedConcept(reconciled.selectedConcept);
+    setSelectedPartId(reconciled.selectedPartId);
+    if (!reconciled.selectedConcept) setActiveFindingId(null);
+
+    setScene((s) => ({
+      ...s,
+      visible: restored.visible,
+      hidden: restored.hidden,
+      selected: reconciled.selectedIds,
+      focus: undefined,
+      isolate: false,
+      ghost: false,
+      rotate: false,
+      reset: s.reset + 1,
+    }));
+  }
+
+  function captureCurrentNavEntry(): ClinicalNavEntry | null {
+    if (activeFindingId) {
+      const f = DEMO_CLINICAL_FINDINGS.find((item) => item.id === activeFindingId);
+      return {
+        kind: 'finding',
+        label: f?.title ?? 'Clinical finding',
+        selectedConcept,
+        selectedPartId,
+        selectedIds: [...scene.selected],
+        activeFindingId,
+        activeEventId,
+        isolate: scene.isolate,
+        visible: [...scene.visible],
+        hidden: scene.hidden ? [...scene.hidden] : undefined,
+        isolationSnapshot,
+        isolationOrigin,
+      };
+    }
+    if (selectedConcept) {
+      return {
+        kind: 'anatomy',
+        label: displayName(selectedConcept.name, 'en'),
+        selectedConcept,
+        selectedPartId,
+        selectedIds: [...scene.selected],
+        activeFindingId: null,
+        activeEventId,
+        isolate: scene.isolate,
+        visible: [...scene.visible],
+        hidden: scene.hidden ? [...scene.hidden] : undefined,
+        isolationSnapshot,
+        isolationOrigin,
+      };
+    }
+    if (activeEventId) {
+      const ev = timelineEvents.find((item) => item.id === activeEventId);
+      return {
+        kind: 'timeline',
+        label: ev?.title ?? 'Timeline event',
+        selectedConcept: null,
+        selectedPartId: null,
+        selectedIds: [],
+        activeFindingId: null,
+        activeEventId,
+        isolate: scene.isolate,
+        visible: [...scene.visible],
+        hidden: scene.hidden ? [...scene.hidden] : undefined,
+        isolationSnapshot,
+        isolationOrigin,
+      };
+    }
+    return null;
+  }
+
+  function pushCurrentContext() {
+    const entry = captureCurrentNavEntry();
+    if (!entry) return;
+    setContextHistory((prev) => pushNavHistory(prev, entry));
+  }
+
+  function handleNavigateBack() {
+    if (!contextHistory.length) return;
+    const prevEntry = contextHistory[contextHistory.length - 1];
+    setContextHistory((prev) => prev.slice(0, -1));
+
+    const validParts = atlas ? new Set(atlas.parts.map((p) => p.id)) : new Set<string>();
+    const validatedIds = prevEntry.selectedIds.filter((id) => validParts.has(id));
+    const hasConcept = !!prevEntry.selectedConcept && validatedIds.length > 0;
+
+    if (prevEntry.isolate && hasConcept) {
+      setIsolationSnapshot(prevEntry.isolationSnapshot);
+      setIsolationOrigin(prevEntry.isolationOrigin);
+      setSelectedConcept(prevEntry.selectedConcept);
+      setSelectedPartId(
+        prevEntry.selectedPartId && validatedIds.includes(prevEntry.selectedPartId)
+          ? prevEntry.selectedPartId
+          : validatedIds[0],
+      );
+      setActiveFindingId(prevEntry.activeFindingId);
+      setActiveEventId(
+        prevEntry.activeEventId && filteredEventIds.has(prevEntry.activeEventId)
+          ? prevEntry.activeEventId
+          : null,
+      );
+      setScene((s) => ({
+        ...s,
+        visible: [...prevEntry.visible],
+        hidden: prevEntry.hidden ? [...prevEntry.hidden] : undefined,
+        selected: validatedIds,
+        focus: validatedIds,
+        isolate: true,
+        ghost: false,
+        rotate: false,
+        reset: s.reset + 1,
+      }));
+      return;
+    }
+
+    const reconciled = reconcileSelectionForSystems(
+      atlas,
+      validatedIds,
+      hasConcept ? prevEntry.selectedConcept : null,
+      prevEntry.selectedPartId,
+      undefined,
+      prevEntry.visible,
+      prevEntry.hidden,
+      false,
+      false,
+    );
+
+    setIsolationSnapshot(null);
+    setIsolationOrigin(null);
+    setSelectedConcept(reconciled.selectedConcept);
+    setSelectedPartId(reconciled.selectedPartId);
+    setActiveFindingId(reconciled.selectedConcept ? prevEntry.activeFindingId : null);
+    setActiveEventId(
+      prevEntry.activeEventId && filteredEventIds.has(prevEntry.activeEventId)
+        ? prevEntry.activeEventId
+        : null,
+    );
+    setScene((s) => ({
+      ...s,
+      visible: [...prevEntry.visible],
+      hidden: prevEntry.hidden ? [...prevEntry.hidden] : undefined,
+      selected: reconciled.selectedIds,
+      focus: undefined,
+      isolate: false,
+      ghost: false,
+      rotate: false,
+      reset: s.reset + 1,
     }));
   }
 
@@ -348,10 +734,26 @@ export function PatientBrief({ onOpenAtlas, body, onBodyChange }: PatientBriefPr
     const concept: Concept = group.concept.elements.length
       ? group.concept
       : { id: part.conceptId, name: part.name, elements: ids };
+
+    pushCurrentContext();
+    captureSnapshotIfEnteringIsolation();
+    setIsolationOrigin({
+      kind: 'structure',
+      label: displayName(concept.name, 'en'),
+    });
     setSelectedPartId(part.id);
     setSelectedConcept(concept);
     setActiveFindingId(null);
-    setScene((s) => ({ ...s, selected: ids, rotate: false }));
+    setActivePrescriptionId(null);
+    setScene((s) => ({
+      ...s,
+      selected: ids,
+      focus: ids,
+      isolate: true,
+      ghost: false,
+      rotate: false,
+      reset: s.reset + 1,
+    }));
   }
 
   function handleSelectFinding(finding: ClinicalFinding) {
@@ -359,31 +761,208 @@ export function PatientBrief({ onOpenAtlas, body, onBodyChange }: PatientBriefPr
     const target = findingTargets.get(finding.id) ?? resolveFindingTarget(atlas, finding);
     if (!target) return;
 
-    // Ensure only the finding's primary system is enabled if currently hidden,
-    // without unexpectedly enabling unrelated body-wide systems.
-    const nextVisible = scene.visible.includes(target.primarySystem)
-      ? scene.visible
-      : [...scene.visible, target.primarySystem];
-    const targetSet = new Set(target.ids);
-    const nextHidden = scene.hidden?.filter((id) => !targetSet.has(id));
-
+    pushCurrentContext();
+    // Preserve pre-isolation system visibility without mutating scene.visible or scene.hidden,
+    // so Restore Full Body returns the exact system state that existed before isolation.
+    captureSnapshotIfEnteringIsolation();
+    setIsolationOrigin({
+      kind: 'finding',
+      label: finding.title,
+    });
     setDisabledFindingIds((prev) => prev.filter((id) => id !== finding.id));
     setActiveFindingId(finding.id);
+    setActivePrescriptionId(null);
     setSelectedPartId(target.ids[0]);
     setSelectedConcept(target.concept);
-    if (finding.eventId) setActiveEventId(finding.eventId);
+    if (finding.eventId && filteredEventIds.has(finding.eventId)) {
+      setActiveEventId(finding.eventId);
+    } else {
+      setActiveEventId(null);
+    }
 
     setScene((s) => ({
       ...s,
-      visible: nextVisible,
-      hidden: nextHidden && nextHidden.length ? nextHidden : undefined,
       selected: target.ids,
       focus: target.ids,
+      isolate: true,
+      ghost: false,
+      rotate: false,
+      reset: s.reset + 1,
+    }));
+  }
+
+  // User-controlled isolation triggered explicitly from "Isolate in 3D" buttons on timeline events.
+  function handleFocusEventAnatomy(event: ClinicalEvent) {
+    if (!atlas) return;
+    const target = eventTargets.get(event.id) ?? resolveEventAnatomyTarget(atlas, event);
+    if (!target) return;
+
+    pushCurrentContext();
+    captureSnapshotIfEnteringIsolation();
+    setIsolationOrigin({
+      kind: 'event',
+      label: event.title,
+    });
+    if (event.findingId) {
+      setDisabledFindingIds((prev) => prev.filter((id) => id !== event.findingId));
+      setActiveFindingId(event.findingId);
+    } else {
+      setActiveFindingId(null);
+    }
+    setSelectedPartId(target.ids[0]);
+    setSelectedConcept(target.concept);
+    setActivePrescriptionId(null);
+
+    setScene((s) => ({
+      ...s,
+      selected: target.ids,
+      focus: target.ids,
+      isolate: true,
+      ghost: false,
+      rotate: false,
+      reset: s.reset + 1,
+    }));
+  }
+
+  function handleUploadPrescription(file: File, fileType: 'pdf' | 'image', mimeType: string) {
+    const objectUrl = URL.createObjectURL(file);
+    objectUrlsRef.current.add(objectUrl);
+    const id = `rx-upload-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const today = new Date().toISOString().slice(0, 10);
+    const newRecord: PrescriptionRecord = {
+      id,
+      fileName: file.name,
+      fileType,
+      fileSizeBytes: file.size,
+      mimeType,
+      objectUrl,
+      uploadedAt: today,
+      extractionMode: 'manual',
+      extracted: {
+        diagnosis: '',
+        indication: '',
+        findings: '',
+        medications: [],
+        prescriptionDate: today,
+        doctorName: '',
+      },
+      selectedRuleIds: [],
+      confirmed: false,
+      isDemo: true,
+    };
+    setPrescriptions((prev) => [newRecord, ...prev]);
+    setSelectedPrescriptionId(id);
+  }
+
+  function handleUpdatePrescription(id: string, patch: Partial<PrescriptionRecord>) {
+    setPrescriptions((prev) =>
+      prev.map((record) => (record.id === id ? { ...record, ...patch } : record)),
+    );
+  }
+
+  function handleDeletePrescription(id: string) {
+    const target = prescriptions.find((record) => record.id === id);
+    if (target?.objectUrl) {
+      URL.revokeObjectURL(target.objectUrl);
+      objectUrlsRef.current.delete(target.objectUrl);
+    }
+    const next = prescriptions.filter((record) => record.id !== id);
+    setPrescriptions(next);
+    if (activePrescriptionId === id) setActivePrescriptionId(null);
+    if (selectedPrescriptionId === id) setSelectedPrescriptionId(next[0]?.id ?? null);
+  }
+
+  function handleApplyPrescriptionTo3D(record: PrescriptionRecord, isolate: boolean) {
+    if (!atlas) return;
+    const evaluation = resolvePrescriptionAnatomy(atlas, record.extracted, record.selectedRuleIds);
+    if (!evaluation.resolvedPartIds.length || !evaluation.concept) return;
+
+    pushCurrentContext();
+    setActivePrescriptionId(record.id);
+    setSelectedPrescriptionId(record.id);
+    setActiveFindingId(null);
+    setSelectedConcept(evaluation.concept);
+    setSelectedPartId(evaluation.resolvedPartIds[0]);
+    setBriefTab('workspace');
+
+    if (isolate) {
+      captureSnapshotIfEnteringIsolation();
+      setIsolationOrigin({
+        kind: 'prescription',
+        label: record.extracted.diagnosis || record.fileName,
+      });
+      setScene((s) => ({
+        ...s,
+        selected: evaluation.resolvedPartIds,
+        focus: evaluation.resolvedPartIds,
+        isolate: true,
+        ghost: false,
+        rotate: false,
+        reset: s.reset + 1,
+      }));
+      return;
+    }
+
+    // Highlight in full body without auto-isolating; restore pre-isolation visibility if currently isolated.
+    const restored = scene.isolate
+      ? restoreIsolationSnapshot(isolationSnapshot, scene.visible, scene.hidden)
+      : null;
+    if (scene.isolate) {
+      setIsolationSnapshot(null);
+      setIsolationOrigin(null);
+    }
+    setScene((s) => ({
+      ...s,
+      ...(restored ? { visible: restored.visible, hidden: restored.hidden } : {}),
+      selected: evaluation.resolvedPartIds,
+      focus: evaluation.resolvedPartIds,
       isolate: false,
       ghost: false,
       rotate: false,
       reset: s.reset + 1,
     }));
+  }
+
+  function handleOpenPrescription(recordId: string) {
+    setSelectedPrescriptionId(recordId);
+    setBriefTab('prescriptions');
+  }
+
+  // Selecting an event updates the unified Case Details event card without moving the 3D camera.
+  function handleSelectEvent(eventId: string | null) {
+    if (eventId && eventId !== activeEventId) {
+      pushCurrentContext();
+    }
+    setActiveEventId(eventId);
+  }
+
+  // Non-destructively reveals a filtered-out event while preserving the user's previous filters.
+  function revealEventOnTimeline(eventId: string) {
+    pushCurrentContext();
+    if (!filteredEventIds.has(eventId) && !savedTimelineFilters) {
+      setSavedTimelineFilters({
+        startDate,
+        endDate,
+        activePreset,
+        activeCategory,
+        sortOrder,
+      });
+    }
+    setStartDate(DEFAULT_TIMELINE_START);
+    setEndDate(DEFAULT_TIMELINE_END);
+    setActivePreset('all');
+    setActiveCategory('all');
+    setActiveEventId(eventId);
+  }
+
+  function restoreSavedTimelineFilters() {
+    if (!savedTimelineFilters) return;
+    setStartDate(savedTimelineFilters.startDate);
+    setEndDate(savedTimelineFilters.endDate);
+    setActivePreset(savedTimelineFilters.activePreset);
+    setActiveCategory(savedTimelineFilters.activeCategory);
+    setSortOrder(savedTimelineFilters.sortOrder);
+    setSavedTimelineFilters(null);
   }
 
   function toggleFindingVisibility(findingId: string) {
@@ -393,25 +972,44 @@ export function PatientBrief({ onOpenAtlas, body, onBodyChange }: PatientBriefPr
   }
 
   function clearSelection() {
+    const wasIsolated = scene.isolate;
+    const restored = wasIsolated
+      ? restoreIsolationSnapshot(isolationSnapshot, scene.visible, scene.hidden)
+      : null;
+
+    setIsolationSnapshot(null);
+    setIsolationOrigin(null);
     setSelectedPartId(null);
     setSelectedConcept(null);
     setActiveFindingId(null);
+    setActivePrescriptionId(null);
     setScene((s) => ({
       ...s,
+      ...(restored ? { visible: restored.visible, hidden: restored.hidden } : {}),
       selected: [],
       isolate: false,
       ghost: false,
       focus: undefined,
+      ...(wasIsolated ? { reset: s.reset + 1 } : {}),
     }));
   }
 
   function toggleIsolate() {
     if (!selectedConcept) return;
+    if (scene.isolate) {
+      restoreFullBody();
+      return;
+    }
+    captureSnapshotIfEnteringIsolation();
+    setIsolationOrigin({
+      kind: 'structure',
+      label: displayName(selectedConcept.name, 'en'),
+    });
     setScene((s) => ({
       ...s,
-      isolate: !s.isolate,
+      isolate: true,
       ghost: false,
-      focus: s.isolate ? s.selected : undefined,
+      focus: s.selected,
       rotate: false,
       reset: s.reset + 1,
     }));
@@ -434,17 +1032,28 @@ export function PatientBrief({ onOpenAtlas, body, onBodyChange }: PatientBriefPr
 
   function hideSelected() {
     if (!selectedConcept) return;
+    const wasIsolated = scene.isolate;
+    const restored = wasIsolated
+      ? restoreIsolationSnapshot(isolationSnapshot, scene.visible, scene.hidden)
+      : null;
+    const baseHidden = restored ? restored.hidden ?? [] : scene.hidden ?? [];
     const toHide = scene.selected.length ? scene.selected : selectedConcept.elements;
+
+    setIsolationSnapshot(null);
+    setIsolationOrigin(null);
     setSelectedPartId(null);
     setSelectedConcept(null);
     setActiveFindingId(null);
+    setActivePrescriptionId(null);
     setScene((s) => ({
       ...s,
-      hidden: Array.from(new Set([...(s.hidden ?? []), ...toHide])),
+      ...(restored ? { visible: restored.visible } : {}),
+      hidden: Array.from(new Set([...baseHidden, ...toHide])),
       selected: [],
       isolate: false,
       ghost: false,
       focus: undefined,
+      ...(wasIsolated ? { reset: s.reset + 1 } : {}),
     }));
   }
 
@@ -521,6 +1130,11 @@ export function PatientBrief({ onOpenAtlas, body, onBodyChange }: PatientBriefPr
     setShowLayers(false);
     setShowConditions(true);
     setDisabledFindingIds([]);
+    setIsolationSnapshot(null);
+    setIsolationOrigin(null);
+    setSavedTimelineFilters(null);
+    setContextHistory([]);
+    setActivePrescriptionId(null);
     setScene({
       ...initial(sex),
       visible: defaultVisible(sex),
@@ -528,9 +1142,37 @@ export function PatientBrief({ onOpenAtlas, body, onBodyChange }: PatientBriefPr
     });
   }
 
-  function resetDateRange() {
+  function handleSelectPreset(preset: Exclude<TimelinePresetId, 'custom'>) {
+    const range = getDatePresetRange(preset, patient.lastUpdated);
+    setSavedTimelineFilters(null);
+    setStartDate(range.start);
+    setEndDate(range.end);
+    setActivePreset(preset);
+  }
+
+  function handleStartDateChange(value: string) {
+    setSavedTimelineFilters(null);
+    setStartDate(value);
+    setActivePreset('custom');
+  }
+
+  function handleEndDateChange(value: string) {
+    setSavedTimelineFilters(null);
+    setEndDate(value);
+    setActivePreset('custom');
+  }
+
+  function handleSelectCategory(category: TimelineCategory | 'all') {
+    setSavedTimelineFilters(null);
+    setActiveCategory(category);
+  }
+
+  function resetTimelineFilters() {
+    setSavedTimelineFilters(null);
     setStartDate(DEFAULT_TIMELINE_START);
     setEndDate(DEFAULT_TIMELINE_END);
+    setActivePreset('all');
+    setActiveCategory('all');
   }
 
   const framing = useMemo(() => ({ left: 0, right: 0, top: 40, bottom: 52 }), []);
@@ -627,6 +1269,36 @@ export function PatientBrief({ onOpenAtlas, body, onBodyChange }: PatientBriefPr
           </button>
         </div>
 
+        <div className="pb-mode-switch" role="tablist" aria-label="Patient Brief section">
+          <button
+            type="button"
+            role="tab"
+            className={briefTab === 'workspace' ? 'is-active' : undefined}
+            aria-selected={briefTab === 'workspace'}
+            onClick={() => setBriefTab('workspace')}
+          >
+            3D Workspace
+          </button>
+          <button
+            type="button"
+            role="tab"
+            className={briefTab === 'overview' ? 'is-active' : undefined}
+            aria-selected={briefTab === 'overview'}
+            onClick={() => setBriefTab('overview')}
+          >
+            Overview
+          </button>
+          <button
+            type="button"
+            role="tab"
+            className={briefTab === 'prescriptions' ? 'is-active' : undefined}
+            aria-selected={briefTab === 'prescriptions'}
+            onClick={() => setBriefTab('prescriptions')}
+          >
+            Prescriptions
+          </button>
+        </div>
+
         <div className="pb-allergy-banner" role="note" aria-label="Allergies">
           <AlertTriangle aria-hidden="true" />
           <span className="pb-allergy-label">Allergies:</span>
@@ -634,16 +1306,59 @@ export function PatientBrief({ onOpenAtlas, body, onBodyChange }: PatientBriefPr
         </div>
       </section>
 
+      <div
+        className={`pb-content-stage ${
+          briefTab === 'overview'
+            ? 'is-overview'
+            : briefTab === 'prescriptions'
+              ? 'is-prescriptions'
+              : ''
+        }`}
+      >
+      {briefTab !== 'prescriptions' && (
+        <>
       {/* Zone 3: Main split workspace */}
-      <div className="pb-workspace">
+      <div className="pb-workspace" aria-hidden={briefTab !== 'workspace'}>
         {/* Left: Existing Three.js AnatomyScene viewport */}
         <section className="pb-viewport" aria-label="Interactive 3D anatomy viewport">
-          <div className="pb-viewport-caption">
-            <span className="pb-viewport-title">Anatomical reference model</span>
-            <span className="pb-viewport-hint">
-              Drag to rotate · Scroll to zoom · Click a structure to inspect
-            </span>
-          </div>
+          {scene.isolate && selectedConcept ? (
+            <div className="pb-isolation-banner" role="status" aria-live="polite">
+              <div className="pb-isolation-info">
+                <span className="pb-isolation-kicker">
+                  <Focus aria-hidden="true" />
+                  <span>
+                    Isolation Mode
+                    {isolationOrigin?.kind === 'finding'
+                      ? ' · Clinical finding'
+                      : isolationOrigin?.kind === 'event'
+                        ? ' · Timeline event'
+                        : isolationOrigin?.kind === 'prescription'
+                          ? ' · Prescription'
+                          : ''}
+                  </span>
+                </span>
+                <strong className="pb-isolation-target">
+                  {isolationOrigin?.label ?? displayName(selectedConcept.name, 'en')}
+                  {visibleSelectedCount > 1 ? ` (${visibleSelectedCount} meshes)` : ''}
+                </strong>
+              </div>
+              <button
+                type="button"
+                className="pb-restore-btn"
+                onClick={restoreFullBody}
+              >
+                <RotateCcw aria-hidden="true" />
+                <span>Restore Full Body</span>
+              </button>
+            </div>
+          ) : (
+            <div className="pb-viewport-caption">
+              <span className="pb-viewport-title">Anatomical reference model</span>
+              <span className="pb-viewport-hint">
+                Drag to rotate · Scroll to zoom · Click a structure to isolate
+              </span>
+            </div>
+          )}
 
           {atlas && !error && (
             <AnatomyScene
@@ -957,6 +1672,31 @@ export function PatientBrief({ onOpenAtlas, body, onBodyChange }: PatientBriefPr
           </div>
 
           <div className="pb-inspector-body" ref={inspectorBodyRef}>
+            {contextHistory.length > 0 && (() => {
+              const prev = contextHistory[contextHistory.length - 1];
+              return (
+                <div className="pb-context-back-bar">
+                  <button
+                    type="button"
+                    className="pb-context-back-btn"
+                    onClick={handleNavigateBack}
+                  >
+                    <ArrowLeft aria-hidden="true" />
+                    <span className="pb-context-back-text">
+                      Back to <strong>{prev.label}</strong>
+                    </span>
+                    <span className="pb-context-back-kind">
+                      {prev.kind === 'finding'
+                        ? 'Finding'
+                        : prev.kind === 'timeline'
+                          ? 'Timeline'
+                          : 'Anatomy'}
+                    </span>
+                  </button>
+                </div>
+              );
+            })()}
+
             {hiddenCount > 0 && (
               <div className="pb-hidden-notice">
                 <span>
@@ -1008,7 +1748,19 @@ export function PatientBrief({ onOpenAtlas, body, onBodyChange }: PatientBriefPr
                         <span className="pb-finding-meta">
                           <span className={`pb-sev-dot is-${finding.severity}`} aria-hidden="true" />
                           <span className="pb-finding-sev">{SEVERITY_LABELS[finding.severity]}</span>
-                          {systemHidden && <span className="pb-finding-hidden">Hidden</span>}
+                          {(() => {
+                            const evCount = findingEventCounts.get(finding.id) ?? 0;
+                            return evCount > 0 ? (
+                              <span className="pb-finding-ev-count">
+                                {evCount} {evCount === 1 ? 'event' : 'events'}
+                              </span>
+                            ) : null;
+                          })()}
+                          {scene.isolate && isActive ? (
+                            <span className="pb-finding-isolated">Isolated</span>
+                          ) : systemHidden ? (
+                            <span className="pb-finding-hidden">Hidden</span>
+                          ) : null}
                         </span>
                         <span className="pb-finding-name">{finding.title}</span>
                       </button>
@@ -1034,42 +1786,294 @@ export function PatientBrief({ onOpenAtlas, body, onBodyChange }: PatientBriefPr
                   );
                 })}
               </div>
+
+              {activeFinding && (
+                <div className="pb-finding-timeline-box" role="region" aria-label="Linked timeline events for selected finding">
+                  <div className="pb-context-head">
+                    <span className="pb-context-label">Linked timeline events</span>
+                    <span className="pb-context-count">{activeFindingEvents.length}</span>
+                  </div>
+                  {activeFindingEvents.length > 0 ? (
+                    <div className="pb-assoc-events">
+                      {activeFindingEvents.map((ev) => {
+                        const visibleOnTimeline = filteredEventIds.has(ev.id);
+                        return (
+                          <button
+                            key={ev.id}
+                            type="button"
+                            className={`pb-assoc-event-btn ${activeEventId === ev.id ? 'is-active' : ''}`}
+                            onClick={() =>
+                              visibleOnTimeline
+                                ? handleSelectEvent(ev.id)
+                                : revealEventOnTimeline(ev.id)
+                            }
+                          >
+                            <span className={`pb-cat-dot is-${ev.category}`} aria-hidden="true" />
+                            <span className="pb-assoc-event-title">{ev.title}</span>
+                            <span className="pb-assoc-event-date">
+                              {formatClinicalDate(ev.date)}
+                              {!visibleOnTimeline ? ' · Filtered (reveal)' : ''}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="pb-context-empty">No timeline events linked to this finding.</p>
+                  )}
+                </div>
+              )}
             </section>
+
+            {activeEvent && (
+              <section
+                ref={eventCardRef}
+                className={`pb-event-card is-${activeEvent.category} ${
+                  activeEvent.attention === 'alert'
+                    ? 'is-alert'
+                    : activeEvent.attention === 'review'
+                      ? 'is-review'
+                      : ''
+                }`}
+                aria-label="Selected timeline event"
+              >
+                <div className="pb-event-card-head">
+                  <div className="pb-event-card-badges">
+                    <span className={`pb-cat-dot is-${activeEvent.category}`} aria-hidden="true" />
+                    <span className="pb-event-card-cat">
+                      {TIMELINE_CATEGORY_LABELS[activeEvent.category]}
+                    </span>
+                    {activeEvent.attention !== 'routine' && (
+                      <span
+                        className={`pb-event-attention ${
+                          activeEvent.attention === 'alert' ? 'is-alert' : 'is-review'
+                        }`}
+                      >
+                        {ATTENTION_LABELS[activeEvent.attention]}
+                      </span>
+                    )}
+                    <span className="pb-event-card-demo">Fictional demo</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="pb-event-card-close"
+                    onClick={() => setActiveEventId(null)}
+                    aria-label="Close event details"
+                  >
+                    <X aria-hidden="true" />
+                  </button>
+                </div>
+
+                <h3 className="pb-event-card-title">{activeEvent.title}</h3>
+
+                <dl className="pb-dl pb-event-card-dl">
+                  <dt>Date</dt>
+                  <dd>{formatClinicalDate(activeEvent.date)}</dd>
+                  <dt>Department</dt>
+                  <dd>{activeEvent.department}</dd>
+                  {activeEvent.clinician && (
+                    <>
+                      <dt>Clinician</dt>
+                      <dd>{activeEvent.clinician}</dd>
+                    </>
+                  )}
+                  {activeEvent.regionLabel && (
+                    <>
+                      <dt>Region</dt>
+                      <dd>{activeEvent.regionLabel}</dd>
+                    </>
+                  )}
+                </dl>
+
+                <p className="pb-event-card-summary">{activeEvent.summary}</p>
+
+                {activeEvent.observations && activeEvent.observations.length > 0 && (
+                  <ul className="pb-event-obs-list">
+                    {activeEvent.observations.map((obs) => (
+                      <li key={obs}>{obs}</li>
+                    ))}
+                  </ul>
+                )}
+
+                {activeEvent.followUpNote && (
+                  <p className="pb-event-followup">{activeEvent.followUpNote}</p>
+                )}
+
+                <div className="pb-event-assoc">
+                  <div className="pb-event-assoc-row">
+                    <span className="pb-event-assoc-label">Anatomy link</span>
+                    {activeEventTarget ? (
+                      <span className="pb-link-tag is-mapped">
+                        <Crosshair aria-hidden="true" />
+                        <span>
+                          {displayName(activeEventTarget.concept.name, 'en')} ·{' '}
+                          {systemName(activeEventTarget.primarySystem)}
+                          {activeEventTarget.ids.length > 1
+                            ? ` (${activeEventTarget.ids.length} meshes)`
+                            : ''}
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="pb-link-tag is-unmapped">
+                        No 3D anatomical mapping
+                      </span>
+                    )}
+                  </div>
+                  {activeEventFinding && (
+                    <div className="pb-event-assoc-row">
+                      <span className="pb-event-assoc-label">Linked finding</span>
+                      <button
+                        type="button"
+                        className="pb-inline-link"
+                        onClick={() => handleSelectFinding(activeEventFinding)}
+                      >
+                        {activeEventFinding.title} ({SEVERITY_LABELS[activeEventFinding.severity]})
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {(activeEventTarget || savedTimelineFilters) && (
+                  <div className="pb-event-card-actions">
+                    {activeEventTarget && (
+                      <button
+                        type="button"
+                        className="pb-btn-outline is-focus"
+                        onClick={() => handleFocusEventAnatomy(activeEvent)}
+                      >
+                        <Focus aria-hidden="true" />
+                        <span>Isolate in 3D</span>
+                      </button>
+                    )}
+                    {savedTimelineFilters && (
+                      <button
+                        type="button"
+                        className="pb-btn-outline"
+                        onClick={restoreSavedTimelineFilters}
+                      >
+                        Restore previous filters
+                      </button>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {activePrescription && activePrescriptionEvaluation && (
+              <section
+                className="pb-rx-detail-card"
+                aria-label="Active prescription mapping details"
+              >
+                <div className="pb-event-card-head">
+                  <div className="pb-event-card-badges">
+                    <FileText aria-hidden="true" className="pb-rx-detail-icon" />
+                    <span className="pb-event-card-cat">Prescription</span>
+                    <span className={`pb-rx-status is-${activePrescriptionEvaluation.status}`}>
+                      {activePrescriptionEvaluation.status === 'verified'
+                        ? 'Verified'
+                        : activePrescriptionEvaluation.status === 'ambiguous'
+                          ? 'Needs review'
+                          : 'No mapping'}
+                    </span>
+                    <span className="pb-event-card-demo">Session demo</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="pb-event-card-close"
+                    onClick={() => setActivePrescriptionId(null)}
+                    aria-label="Close prescription details"
+                  >
+                    <X aria-hidden="true" />
+                  </button>
+                </div>
+
+                <h3 className="pb-event-card-title">
+                  {activePrescription.extracted.diagnosis || activePrescription.fileName}
+                </h3>
+
+                <dl className="pb-dl pb-event-card-dl">
+                  <dt>File</dt>
+                  <dd className="is-mono">{activePrescription.fileName}</dd>
+                  <dt>Date</dt>
+                  <dd>
+                    {activePrescription.extracted.prescriptionDate
+                      ? formatClinicalDate(activePrescription.extracted.prescriptionDate)
+                      : 'Not specified'}
+                  </dd>
+                  {activePrescription.extracted.doctorName && (
+                    <>
+                      <dt>Clinician</dt>
+                      <dd>{activePrescription.extracted.doctorName}</dd>
+                    </>
+                  )}
+                  {activePrescription.extracted.indication && (
+                    <>
+                      <dt>Indication</dt>
+                      <dd>{activePrescription.extracted.indication}</dd>
+                    </>
+                  )}
+                  {activePrescription.extracted.medications.length > 0 && (
+                    <>
+                      <dt>Medications</dt>
+                      <dd>
+                        {activePrescription.extracted.medications.join(', ')}{' '}
+                        <span className="pb-rx-med-note">(display only)</span>
+                      </dd>
+                    </>
+                  )}
+                </dl>
+
+                {activePrescription.extracted.findings && (
+                  <p className="pb-event-card-summary">{activePrescription.extracted.findings}</p>
+                )}
+
+                <div className="pb-event-card-actions">
+                  <button
+                    type="button"
+                    className="pb-btn-outline"
+                    onClick={() => handleOpenPrescription(activePrescription.id)}
+                  >
+                    <FileText aria-hidden="true" />
+                    <span>View / Edit Prescription</span>
+                  </button>
+                  {scene.isolate ? (
+                    <button
+                      type="button"
+                      className="pb-btn-outline is-restore"
+                      onClick={restoreFullBody}
+                    >
+                      <RotateCcw aria-hidden="true" />
+                      <span>Restore Full Body</span>
+                    </button>
+                  ) : (
+                    activePrescriptionEvaluation.resolvedPartIds.length > 0 && (
+                      <button
+                        type="button"
+                        className="pb-btn-outline is-focus"
+                        onClick={() => handleApplyPrescriptionTo3D(activePrescription, true)}
+                      >
+                        <Focus aria-hidden="true" />
+                        <span>Isolate in 3D</span>
+                      </button>
+                    )
+                  )}
+                </div>
+              </section>
+            )}
 
             {!selectedConcept ? (
               <>
-                <div className="pb-empty-state">
-                  <div className="pb-empty-icon" aria-hidden="true">
-                    <Crosshair />
+                {!activeEvent && !activePrescription && (
+                  <div className="pb-empty-state">
+                    <div className="pb-empty-icon" aria-hidden="true">
+                      <Crosshair />
+                    </div>
+                    <h3>No anatomical region selected</h3>
+                    <p>
+                      Click any structure on the 3D body, choose a fictional clinical finding above,
+                      or select a timeline entry below to inspect case details.
+                    </p>
                   </div>
-                  <h3>No anatomical region selected</h3>
-                  <p>
-                    Click any structure on the 3D body or select a fictional clinical finding above
-                    to inspect its identifier, anatomical context, and case details.
-                  </p>
-                </div>
-
-                {activeEvent && (
-                  <section className="pb-section" aria-label="Selected timeline event">
-                    <h3>Selected timeline entry</h3>
-                    <dl className="pb-dl">
-                      <dt>Date</dt>
-                      <dd>{formatClinicalDate(activeEvent.date)}</dd>
-                      <dt>Category</dt>
-                      <dd>{EVENT_KIND_LABELS[activeEvent.kind]}</dd>
-                      <dt>Department</dt>
-                      <dd>{activeEvent.department}</dd>
-                      <dt>Priority</dt>
-                      <dd>{ATTENTION_LABELS[activeEvent.attention]}</dd>
-                      {activeEvent.regionLabel && (
-                        <>
-                          <dt>Region note</dt>
-                          <dd>{activeEvent.regionLabel}</dd>
-                        </>
-                      )}
-                    </dl>
-                    <p>{activeEvent.summary}</p>
-                  </section>
                 )}
 
                 <section className="pb-section">
@@ -1121,38 +2125,72 @@ export function PatientBrief({ onOpenAtlas, body, onBodyChange }: PatientBriefPr
                   </dl>
                 </div>
 
-                {selectedFindings.length > 0 &&
-                  selectedFindings.map((finding) => (
+                <section className="pb-context-panel" aria-label="Related clinical findings">
+                  <div className="pb-context-head">
+                    <h3>Related Clinical Findings</h3>
+                    <span className="pb-context-count">{selectedFindings.length}</span>
+                  </div>
+                  {selectedFindings.length > 0 ? (
+                    selectedFindings.map((finding) => {
+                      const evCount = findingEventCounts.get(finding.id) ?? 0;
+                      const isCurrentFinding = activeFindingId === finding.id;
+                      return (
+                        <div
+                          key={finding.id}
+                          className={`pb-region-alert is-${finding.severity} ${isCurrentFinding ? 'is-active' : ''}`}
+                          role="note"
+                        >
+                          <div className="pb-region-alert-head">
+                            <span className={`pb-sev-dot is-${finding.severity}`} aria-hidden="true" />
+                            <span>
+                              {finding.title} · {SEVERITY_LABELS[finding.severity]} (Demo)
+                            </span>
+                          </div>
+                          <p>{finding.summary}</p>
+                          <div className="pb-region-alert-foot">
+                            <span className="pb-region-alert-meta">
+                              {finding.department} · {formatClinicalDate(finding.updatedDate)} ·{' '}
+                              {evCount} {evCount === 1 ? 'event' : 'events'}
+                            </span>
+                            {!isCurrentFinding && (
+                              <button
+                                type="button"
+                                className="pb-inline-link"
+                                onClick={() => handleSelectFinding(finding)}
+                              >
+                                Open finding
+                              </button>
+                            )}
+                          </div>
+                          {finding.eventId && !filteredEventIds.has(finding.eventId) && (
+                            <button
+                              type="button"
+                              className="pb-inline-link"
+                              onClick={() => revealEventOnTimeline(finding.eventId!)}
+                            >
+                              Reveal linked event (keeps previous filters)
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })
+                  ) : demoRegionNote ? (
                     <div
-                      key={finding.id}
-                      className={`pb-region-alert is-${finding.severity}`}
+                      className={`pb-region-alert ${demoRegionNote.attention === 'alert' ? 'is-high' : 'is-moderate'}`}
                       role="note"
                     >
                       <div className="pb-region-alert-head">
-                        <span className={`pb-sev-dot is-${finding.severity}`} aria-hidden="true" />
-                        <span>
-                          {finding.title} · {SEVERITY_LABELS[finding.severity]} (Demo)
-                        </span>
+                        <AlertTriangle aria-hidden="true" />
+                        <span>{demoRegionNote.label}</span>
                       </div>
-                      <p>{finding.summary}</p>
-                      <span className="pb-region-alert-meta">
-                        {finding.department} · {formatClinicalDate(finding.updatedDate)}
-                      </span>
+                      <p>{demoRegionNote.note}</p>
                     </div>
-                  ))}
-
-                {!selectedFindings.length && demoRegionNote && (
-                  <div
-                    className={`pb-region-alert ${demoRegionNote.attention === 'alert' ? 'is-high' : 'is-moderate'}`}
-                    role="note"
-                  >
-                    <div className="pb-region-alert-head">
-                      <AlertTriangle aria-hidden="true" />
-                      <span>{demoRegionNote.label}</span>
-                    </div>
-                    <p>{demoRegionNote.note}</p>
-                  </div>
-                )}
+                  ) : (
+                    <p className="pb-context-empty">
+                      No clinical findings are linked to {displayName(selectedConcept.name, 'en')} in this demo record.
+                    </p>
+                  )}
+                </section>
 
                 <div className="pb-action-row">
                   <button type="button" className="pb-btn-outline" onClick={focusSelected}>
@@ -1161,11 +2199,11 @@ export function PatientBrief({ onOpenAtlas, body, onBodyChange }: PatientBriefPr
                   </button>
                   <button
                     type="button"
-                    className="pb-btn-outline"
+                    className={`pb-btn-outline ${scene.isolate ? 'is-restore' : ''}`}
                     aria-pressed={scene.isolate}
                     onClick={toggleIsolate}
                   >
-                    <span>{scene.isolate ? 'Show all' : 'Isolate'}</span>
+                    <span>{scene.isolate ? 'Restore Full Body' : 'Isolate'}</span>
                   </button>
                   <button
                     type="button"
@@ -1189,34 +2227,97 @@ export function PatientBrief({ onOpenAtlas, body, onBodyChange }: PatientBriefPr
                   </section>
                 )}
 
-                <section className="pb-section" aria-label="Placeholder case details">
-                  <h3>Case details (demo)</h3>
-                  <p className="pb-section-note">
-                    Fictional demonstration record only. No diagnosis, medical advice, or
-                    prescription data is generated.
-                  </p>
-                  <div className="pb-placeholder-list">
-                    <div className="pb-placeholder-row">
-                      <strong>Clinical observations</strong>
-                      <span>
-                        {selectedFindings.length
-                          ? `${selectedFindings.length} fictional marker${selectedFindings.length === 1 ? '' : 's'} linked to ${displayName(selectedConcept.name, 'en')}.`
-                          : `No structured observations attached to ${displayName(selectedConcept.name, 'en')} in this demo record.`}
-                      </span>
-                    </div>
-                    <div className="pb-placeholder-row">
-                      <strong>Associated encounters</strong>
-                      <span>
-                        {activeEvent
-                          ? `Currently previewing timeline entry: ${activeEvent.title} (${formatClinicalDate(activeEvent.date)}).`
-                          : 'Select an entry from the medical history timeline below to review encounter notes.'}
-                      </span>
-                    </div>
-                    <div className="pb-placeholder-row">
-                      <strong>Imaging &amp; diagnostic notes</strong>
-                      <span>Reserved for paired radiology findings and clinician annotations.</span>
-                    </div>
+                <section className="pb-context-panel" aria-label="Related clinical history">
+                  <div className="pb-context-head">
+                    <h3>Related Clinical History</h3>
+                    <span className="pb-context-count">{selectionEvents.length}</span>
                   </div>
+                  {selectionEvents.length > 0 ? (
+                    <div className="pb-assoc-events">
+                      {selectionEvents.map((ev) => {
+                        const visibleOnTimeline = filteredEventIds.has(ev.id);
+                        const hasMapping = linkedEventIds.has(ev.id);
+                        return (
+                          <button
+                            key={ev.id}
+                            type="button"
+                            className={`pb-assoc-event-btn ${activeEventId === ev.id ? 'is-active' : ''}`}
+                            onClick={() =>
+                              visibleOnTimeline
+                                ? handleSelectEvent(ev.id)
+                                : revealEventOnTimeline(ev.id)
+                            }
+                          >
+                            <span className={`pb-cat-dot is-${ev.category}`} aria-hidden="true" />
+                            <span className="pb-assoc-event-body">
+                              <span className="pb-assoc-event-title">{ev.title}</span>
+                              <span className="pb-assoc-event-date">
+                                {formatClinicalDate(ev.date)} · {TIMELINE_CATEGORY_LABELS[ev.category]} ·{' '}
+                                {hasMapping ? '3D linked' : 'No 3D link'}
+                                {!visibleOnTimeline ? ' · Filtered' : ''}
+                              </span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="pb-context-empty">
+                      No historical timeline events are mapped to {displayName(selectedConcept.name, 'en')} in this demo record.
+                    </p>
+                  )}
+                </section>
+
+                <section className="pb-context-panel" aria-label="Related prescriptions">
+                  <div className="pb-context-head">
+                    <h3>Related Prescriptions</h3>
+                    <span className="pb-context-count">{selectedPrescriptions.length}</span>
+                  </div>
+                  {selectedPrescriptions.length > 0 ? (
+                    <div className="pb-rx-related-list">
+                      {selectedPrescriptions.map(({ record, evaluation }) => (
+                        <div key={record.id} className="pb-rx-related-item">
+                          <div className="pb-rx-related-top">
+                            <span className="pb-rx-related-title">
+                              {record.extracted.diagnosis || record.fileName}
+                            </span>
+                            <span className={`pb-rx-status is-${evaluation.status}`}>
+                              {evaluation.status === 'verified' ? 'Verified' : 'Ambiguous'}
+                            </span>
+                          </div>
+                          {record.extracted.indication && (
+                            <p className="pb-rx-related-indication">{record.extracted.indication}</p>
+                          )}
+                          <div className="pb-rx-related-foot">
+                            <span className="pb-rx-related-meta">
+                              {record.extracted.prescriptionDate
+                                ? formatClinicalDate(record.extracted.prescriptionDate)
+                                : 'No date'}{' '}
+                              · {record.fileName}
+                            </span>
+                            <button
+                              type="button"
+                              className="pb-inline-link"
+                              onClick={() => handleOpenPrescription(record.id)}
+                            >
+                              Open prescription
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="pb-context-empty">
+                      No confirmed prescriptions are mapped to {displayName(selectedConcept.name, 'en')} in this session.
+                    </p>
+                  )}
+                </section>
+
+                <section className="pb-section" aria-label="Demo notes">
+                  <h3>Imaging &amp; diagnostic notes</h3>
+                  <p className="pb-section-note">
+                    Reserved for paired radiology findings and clinician annotations. Fictional demonstration data only.
+                  </p>
                 </section>
               </>
             )}
@@ -1225,113 +2326,71 @@ export function PatientBrief({ onOpenAtlas, body, onBodyChange }: PatientBriefPr
       </div>
 
       {/* Zone 4: Medical History Timeline */}
-      <section className="pb-timeline" aria-label="Medical history timeline">
-        <div className="pb-timeline-head">
-          <div className="pb-timeline-title-group">
-            <h2>Medical History Timeline</h2>
-            <span className="pb-timeline-count">
-              {filteredEvents.length} of {DEMO_TIMELINE_EVENTS.length} demo events
-            </span>
-          </div>
+      <MedicalTimeline
+        allEvents={timelineEvents}
+        filteredEvents={filteredEvents}
+        activeEvent={activeEvent}
+        linkedEventIds={linkedEventIds}
+        hiddenSystemEventIds={hiddenSystemEventIds}
+        startDate={startDate}
+        endDate={endDate}
+        activePreset={activePreset}
+        activeCategory={activeCategory}
+        sortOrder={sortOrder}
+        onStartDateChange={handleStartDateChange}
+        onEndDateChange={handleEndDateChange}
+        onSelectPreset={handleSelectPreset}
+        onSelectCategory={handleSelectCategory}
+        onToggleSortOrder={() => setSortOrder((s) => (s === 'asc' ? 'desc' : 'asc'))}
+        onResetFilters={resetTimelineFilters}
+        hasSavedFilters={!!savedTimelineFilters}
+        onRestoreSavedFilters={restoreSavedTimelineFilters}
+        onSelectEvent={handleSelectEvent}
+        onFocusEventAnatomy={handleFocusEventAnatomy}
+      />
+        </>
+      )}
 
-          <div className="pb-date-controls">
-            <label className="pb-date-field">
-              <Calendar aria-hidden="true" />
-              <span>Start</span>
-              <input
-                type="date"
-                value={startDate}
-                max={endDate || undefined}
-                onChange={(e) => setStartDate(e.target.value)}
-              />
-            </label>
-            <label className="pb-date-field">
-              <span>End</span>
-              <input
-                type="date"
-                value={endDate}
-                min={startDate || undefined}
-                onChange={(e) => setEndDate(e.target.value)}
-              />
-            </label>
-            <button type="button" className="pb-btn-outline" onClick={resetDateRange}>
-              Reset dates
-            </button>
-          </div>
-        </div>
+      {briefTab === 'overview' && (
+        <PatientOverview
+          patient={patient}
+          sex={sex}
+          atlasLoaded={!!atlas}
+          metrics={overviewMetrics}
+          trends={clinicalTrends}
+          distribution={anatomicalDistribution}
+          findings={DEMO_CLINICAL_FINDINGS}
+          filteredEventIds={filteredEventIds}
+          hasActiveTimelineFilters={hasActiveTimelineFilters}
+          onSelectFinding={(finding) => {
+            setBriefTab('workspace');
+            handleSelectFinding(finding);
+          }}
+          onSelectEvent={(eventId) => {
+            setBriefTab('workspace');
+            if (filteredEventIds.has(eventId)) handleSelectEvent(eventId);
+            else revealEventOnTimeline(eventId);
+          }}
+          onOpenWorkspace={() => setBriefTab('workspace')}
+          onResetTimelineFilters={resetTimelineFilters}
+        />
+      )}
 
-        <div className="pb-timeline-track" role="list">
-          {filteredEvents.length === 0 ? (
-            <div className="pb-timeline-empty">
-              No demonstration events fall between {startDate || 'start'} and {endDate || 'end'}.
-            </div>
-          ) : (
-            filteredEvents.map((event) => {
-              const selected = activeEventId === event.id;
-              return (
-                <button
-                  key={event.id}
-                  type="button"
-                  role="listitem"
-                  aria-pressed={selected}
-                  className={`pb-event-btn ${event.attention === 'alert' ? 'is-alert' : event.attention === 'review' ? 'is-review' : ''}`}
-                  onClick={() => setActiveEventId((cur) => (cur === event.id ? null : event.id))}
-                >
-                  <span className="pb-event-meta">
-                    <span>{formatClinicalDate(event.date)}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{EVENT_KIND_LABELS[event.kind]}</span>
-                    {event.attention !== 'routine' && (
-                      <span
-                        className={`pb-event-attention ${event.attention === 'alert' ? 'is-alert' : 'is-review'}`}
-                      >
-                        {ATTENTION_LABELS[event.attention]}
-                      </span>
-                    )}
-                  </span>
-                  <span className="pb-event-title">{event.title}</span>
-                  <span className="pb-event-dept">{event.department}</span>
-                </button>
-              );
-            })
-          )}
-        </div>
-
-        {activeEvent && (
-          <div
-            className={`pb-event-detail ${activeEvent.attention === 'alert' ? 'is-alert' : activeEvent.attention === 'review' ? 'is-review' : ''}`}
-            role="region"
-            aria-label="Selected timeline event details"
-          >
-            <div className="pb-event-detail-main">
-              <div className="pb-event-detail-meta">
-                <strong>{activeEvent.title}</strong>
-                <span aria-hidden="true">·</span>
-                <span>{formatClinicalDate(activeEvent.date)}</span>
-                <span aria-hidden="true">·</span>
-                <span>{EVENT_KIND_LABELS[activeEvent.kind]}</span>
-                <span aria-hidden="true">·</span>
-                <span>{activeEvent.department}</span>
-                {activeEvent.regionLabel && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>{activeEvent.regionLabel}</span>
-                  </>
-                )}
-              </div>
-              <p>{activeEvent.summary}</p>
-            </div>
-            <button
-              type="button"
-              className="pb-btn-outline"
-              onClick={() => setActiveEventId(null)}
-              aria-label="Close event details"
-            >
-              Close
-            </button>
-          </div>
-        )}
-      </section>
+      {briefTab === 'prescriptions' && (
+        <PrescriptionPanel
+          atlas={atlas}
+          sex={sex}
+          prescriptions={prescriptions}
+          selectedPrescriptionId={selectedPrescriptionId}
+          onSelectPrescription={setSelectedPrescriptionId}
+          onUploadFile={handleUploadPrescription}
+          onUpdateRecord={handleUpdatePrescription}
+          onDeleteRecord={handleDeletePrescription}
+          onApplyTo3D={handleApplyPrescriptionTo3D}
+          onOpenWorkspace={() => setBriefTab('workspace')}
+        />
+      )}
+      </div>
     </div>
   );
 }

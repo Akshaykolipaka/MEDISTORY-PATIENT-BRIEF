@@ -7,7 +7,7 @@ import '../app/globals.css';
 import '../app/workspace.css';
 import '../app/viewer-glass.css';
 import { ViewerBoundary } from '../app/ViewerBoundary';
-import Home from '../app/page';
+import { AppShell } from '../app/AppShell';
 
 const root = document.getElementById('root');
 if (!root) {
@@ -17,7 +17,7 @@ if (!root) {
 createRoot(root).render(
   <StrictMode>
     <ViewerBoundary>
-      <Home />
+      <AppShell />
     </ViewerBoundary>
   </StrictMode>,
 );

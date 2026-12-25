@@ -14,6 +14,7 @@ import {
   UsersRound,
   Ellipsis,
   ExternalLink,
+  FileText,
   Columns2,
   Compass,
   Copy,
@@ -172,7 +173,7 @@ function GuideRows({ rows, touch, exploring }: { rows: GuideRow[]; touch: boolea
   );
 }
 
-export default function Home() {
+export default function Home({ onOpenPatientBrief }: { onOpenPatientBrief?: () => void } = {}) {
   const [maleOnly, setMaleOnly] = useState(startMaleOnly);
   const [courseSelection, setCourseSelection] = useState<string | undefined>(
     urlParams.get('lab') ?? urlParams.get('block') ?? undefined,
@@ -1814,6 +1815,12 @@ export default function Home() {
             <Columns2 />
             Compare
           </button>
+          {onOpenPatientBrief && (
+            <button type="button" onClick={onOpenPatientBrief}>
+              <FileText />
+              Patient Brief
+            </button>
+          )}
         </nav>
         <div className="top-actions">
           {!compareMode && run?.lesson.id !== 'missed-review' &&

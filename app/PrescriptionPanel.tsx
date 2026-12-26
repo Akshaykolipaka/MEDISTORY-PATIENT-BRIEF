@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   CheckCircle2,
   Crosshair,
+  Download,
+  ExternalLink,
   FileText,
   Focus,
   Image as ImageIcon,
@@ -13,6 +15,7 @@ import {
 import { edition, systemName, type Atlas, type Sex } from './anatomy';
 import { displayName } from './discovery';
 import { formatClinicalDate } from './patient-brief-data';
+import { PdfPreview } from './PdfPreview';
 import {
   CONDITION_ANATOMY_RULES,
   resolvePrescriptionAnatomy,
@@ -93,6 +96,7 @@ export function PrescriptionPanel({
   const reviewSectionRef = useRef<HTMLElement | null>(null);
   const [uploadError, setUploadError] = useState<string>('');
   const [dragging, setDragging] = useState(false);
+  const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null);
 
   const selectedRecord =
     prescriptions.find((r) => r.id === selectedPrescriptionId) ?? prescriptions[0] ?? null;
@@ -313,28 +317,58 @@ export function PrescriptionPanel({
                       <span>{formatFileSize(selectedRecord.fileSizeBytes)}</span>
                     </>
                   ) : null}
-                  {selectedRecord.extracted.prescriptionDate ? (
+                  {selectedRecord.uploadedAt ? (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span>{formatClinicalDate(selectedRecord.extracted.prescriptionDate)}</span>
+                      <span>Uploaded {formatClinicalDate(selectedRecord.uploadedAt)}</span>
                     </>
                   ) : null}
                 </div>
 
                 {selectedRecord.fileType === 'image' && selectedRecord.objectUrl ? (
-                  <div className="pb-rx-preview-frame">
-                    <img
-                      src={selectedRecord.objectUrl}
-                      alt={`Uploaded prescription preview: ${selectedRecord.fileName}`}
-                    />
-                  </div>
+                  failedImageUrl === selectedRecord.objectUrl ? (
+                    <div className="pb-pdf-error" role="alert">
+                      <AlertTriangle aria-hidden="true" />
+                      <div className="pb-pdf-error-body">
+                        <strong>Image preview unavailable</strong>
+                        <span>
+                          This image file appears unreadable or corrupted and could not be displayed.
+                        </span>
+                        <div className="pb-pdf-fallback-actions">
+                          <a
+                            href={selectedRecord.objectUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="pb-btn-outline is-focus"
+                          >
+                            <ExternalLink aria-hidden="true" />
+                            <span>Open Image</span>
+                          </a>
+                          <a
+                            href={selectedRecord.objectUrl}
+                            download={selectedRecord.fileName}
+                            className="pb-btn-outline"
+                          >
+                            <Download aria-hidden="true" />
+                            <span>Download</span>
+                          </a>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="pb-rx-preview-frame">
+                      <img
+                        src={selectedRecord.objectUrl}
+                        alt={`Uploaded prescription preview: ${selectedRecord.fileName}`}
+                        onError={() => setFailedImageUrl(selectedRecord.objectUrl ?? null)}
+                      />
+                    </div>
+                  )
                 ) : selectedRecord.fileType === 'pdf' && selectedRecord.objectUrl ? (
-                  <div className="pb-rx-preview-frame is-pdf">
-                    <iframe
-                      src={selectedRecord.objectUrl}
-                      title={`Uploaded PDF preview: ${selectedRecord.fileName}`}
-                    />
-                  </div>
+                  <PdfPreview
+                    url={selectedRecord.objectUrl}
+                    fileName={selectedRecord.fileName}
+                  />
                 ) : (
                   <div className="pb-rx-sample-sheet">
                     {(selectedRecord.samplePreviewLines ?? []).map((line, i) => (
